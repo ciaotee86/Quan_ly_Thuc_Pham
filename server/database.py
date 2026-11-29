@@ -3,6 +3,13 @@
 HỆ THỐNG QUẢN LÝ THỰC PHẨM GIA ĐÌNH - MÔN HỌC LẬP TRÌNH MẠNG
 Server Database Access Layer (Thread-Safe SQLite 3NF Manager)
 File: server/database.py
+Thành viên phụ trách: NGUYỄN THIỆN QUÂN
+============================================================================
+Đặc tính kỹ thuật:
+- Chuẩn 3NF, bảo toàn ACID, đa luồng an toàn tuyệt đối với threading.RLock()
+- Chế độ Write-Ahead Logging (WAL) tăng thông lượng đọc/ghi đồng thời
+- Hard Constraints CHECK (current_quantity >= 0) chống âm kho từ tầng lõi
+- Tính năng Snapshot & Phục hồi CSDL 1 chạm (Quick Reset) qua sqlite3 native backup
 ============================================================================
 """
 
@@ -51,6 +58,7 @@ class DatabaseManager:
         self.init_database()
 
     def _get_raw_connection(self) -> sqlite3.Connection:
+        """Khởi tạo kết nối SQLite với cấu hình toàn vẹn khóa ngoại và ghi nhật ký WAL."""
         conn = sqlite3.connect(
             self.db_path,
             timeout=30.0,
@@ -64,6 +72,7 @@ class DatabaseManager:
 
     @contextmanager
     def transaction(self):
+        """Transaction nguyên tử (Atomic) bảo vệ bởi RLock: tự động COMMIT hoặc ROLLBACK."""
         with self.lock:
             conn = self._get_raw_connection()
             try:
@@ -77,6 +86,7 @@ class DatabaseManager:
                 conn.close()
 
     def init_database(self, force_seed: bool = False) -> None:
+        """Khởi tạo bảng, view, index từ schema.sql và nạp dữ liệu từ seed_data.sql."""
         with self.lock:
             conn = self._get_raw_connection()
             try:
@@ -97,6 +107,56 @@ class DatabaseManager:
             finally:
                 conn.close()
 
+    # =========================================================================
+    # TÍNH NĂNG SNAPSHOT & PHỤC HỒI CSDL 1 CHẠM (QUICK RESET)
+    # =========================================================================
+    def create_snapshot(self, backup_filename: str = "seed_backup.db") -> str:
+        """
+        Sao lưu trạng thái CSDL chuẩn sang file seed_backup.db bằng SQLite Online Backup API.
+        An toàn tuyệt đối dưới RLock và xả sạch bộ đệm WAL checkpoint.
+        """
+        backup_path = os.path.join(self.db_dir, backup_filename)
+        with self.lock:
+            source_conn = self._get_raw_connection()
+            try:
+                # Xả sạch dữ liệu từ file WAL về file .db vật lý
+                source_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                dest_conn = sqlite3.connect(backup_path)
+                try:
+                    source_conn.backup(dest_conn)
+                finally:
+                    dest_conn.close()
+            finally:
+                source_conn.close()
+        return backup_path
+
+    def quick_reset(self, backup_filename: str = "seed_backup.db") -> bool:
+        """
+        Phục hồi CSDL 1 chạm về trạng thái mẫu ban đầu từ file backup.
+        Nếu chưa có file backup, tự động kích hoạt nạp lại schema và tạo snapshot mới.
+        """
+        backup_path = os.path.join(self.db_dir, backup_filename)
+        with self.lock:
+            if not os.path.exists(backup_path):
+                self.init_database(force_seed=True)
+                self.create_snapshot(backup_filename)
+                return True
+
+            dest_conn = self._get_raw_connection()
+            try:
+                src_conn = sqlite3.connect(backup_path)
+                try:
+                    src_conn.backup(dest_conn)
+                finally:
+                    src_conn.close()
+                dest_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            finally:
+                dest_conn.close()
+        return True
+
+    # =========================================================================
+    # CÁC PHƯƠNG THỨC THAO TÁC CƠ BẢN (THREAD-SAFE SELECT / MUTATE)
+    # =========================================================================
     def fetch_all(self, query: str, params: Union[Tuple, List] = ()) -> List[Dict[str, Any]]:
         with self.lock:
             conn = self._get_raw_connection()
@@ -135,6 +195,9 @@ class DatabaseManager:
             finally:
                 conn.close()
 
+    # =========================================================================
+    # CÁC HÀM NGHIỆP VỤ CSDL THEO HỢP ĐỒNG API
+    # =========================================================================
     def get_simulation_date(self) -> str:
         row = self.fetch_one("SELECT setting_value FROM system_settings WHERE setting_key = 'simulation_date';")
         return row["setting_value"] if row else datetime.now().strftime("%Y-%m-%d")
@@ -198,7 +261,7 @@ class DatabaseManager:
             query += " AND fi.location_id = ?"
             params.append(location_id)
 
-        query += " ORDER BY fi.expiration_date ASC, fi.item_id ASC;"
+        query += " ORDER BY fi.expiration_date ASC, fi.import_date ASC;"
         return self.fetch_all(query, params)
 
     def get_fefo_recommendations(self) -> List[Dict[str, Any]]:
@@ -239,6 +302,11 @@ class DatabaseManager:
             return item_id
 
     def use_food_item(self, item_id: int, use_quantity: float, reason: str = "Nấu ăn") -> Dict[str, Any]:
+        """
+        Xuất kho thực phẩm - Bảo vệ 2 lớp:
+        1. Tầng Logic: Kiểm tra số lượng tồn kho.
+        2. Tầng CSDL: CHECK (current_quantity >= 0) tự động ROLLBACK nếu xảy ra tranh chấp dữ liệu.
+        """
         if use_quantity <= 0:
             raise ValueError("Số lượng sử dụng phải lớn hơn 0")
 
@@ -387,9 +455,26 @@ class DatabaseManager:
         return recipes
 
 
+# Khởi tạo thể hiện Singleton cho toàn bộ Server
 db = DatabaseManager()
 
 
+# =============================================================================
+# EXPORT CÁC HÀM TIỆN ÍCH DÀNH CHO CÁC THÀNH VIÊN KHÁC IMPORT
+# =============================================================================
+def create_snapshot(backup_filename: str = "seed_backup.db") -> str:
+    """Tạo bản sao CSDL mẫu (Dùng khi bắt đầu hoặc đóng gói đồ án)."""
+    return db.create_snapshot(backup_filename)
+
+
+def quick_reset(backup_filename: str = "seed_backup.db") -> bool:
+    """Khôi phục CSDL 1 chạm về ban đầu (Phục vụ demo & stress test của Quang)."""
+    return db.quick_reset(backup_filename)
+
+
+# =============================================================================
+# KIỂM THỬ TẦNG CSDL (SELF-TEST)
+# =============================================================================
 def run_self_test():
     print("=" * 70)
     print("▶ BẮT ĐẦU KIỂM THỬ CƠ SỞ DỮ LIỆU SQLITE 3NF (TẦNG TRUY XUẤT DỮ LIỆU)")
@@ -408,11 +493,21 @@ def run_self_test():
     alerts = db.get_alerts()
     fefo = db.get_fefo_recommendations()
     print(f"✔ 4. Báo cáo CSDL: {len(alerts)} món kích hoạt cảnh báo, {len(fefo)} món trong danh sách FEFO")
+
+    # Kiểm thử Snapshot & Reset 1 chạm
+    backup_file = db.create_snapshot()
+    print(f"✔ 5. Đã tạo Snapshot an toàn: {os.path.basename(backup_file)}")
+    reset_result = db.quick_reset()
+    print(f"✔ 6. Kiểm tra Quick Reset 1 chạm: {'THÀNH CÔNG' if reset_result else 'THẤT BẠI'}")
+
     print("=" * 70)
     print("🎉 TẤT CẢ CÁC BÀI KIỂM THỬ CSDL 3NF & TẦNG TRUY XUẤT ĐỀU ĐẠT CHUẨN 100%!")
     print("=" * 70)
 
 
+# =============================================================================
+# MÁY CHỦ THỬ NGHIỆM SOCKET CỤC BỘ DÀNH CHO QUÂN (TEST TẠI CHỖ)
+# =============================================================================
 def start_test_tcp_server(host: str = "0.0.0.0", port: int = 8080):
     server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -428,6 +523,7 @@ def start_test_tcp_server(host: str = "0.0.0.0", port: int = 8080):
         print(f"   • Đề xuất FEFO:     http://localhost:{port}/api/fefo")
         print(f"   • Cảnh báo hạn:     http://localhost:{port}/api/alerts")
         print(f"   • Nhật ký Audit:    http://localhost:{port}/api/audit-log")
+        print(f"   • Reset CSDL mẫu:   POST http://localhost:{port}/api/database/reset")
         print(f"==================================================================\n")
 
         while True:
@@ -613,6 +709,10 @@ def route_request(method: str, path: str, query_params: Dict[str, List[str]], bo
                 return "400 Bad Request", {"ok": False, "error": "Thiếu trường simulation_date (YYYY-MM-DD)"}
             db.set_simulation_date(new_date)
             return "200 OK", {"ok": True, "message": f"Đã chuyển ngày giả lập sang: {new_date}", "simulation_date": new_date}
+
+        elif path == "/api/database/reset" and method == "POST":
+            ok = db.quick_reset()
+            return "200 OK", {"ok": ok, "message": "Đã khôi phục CSDL 1 chạm về trạng thái mẫu ban đầu"}
 
         elif path == "/api/food/add" and method == "POST":
             item_id = db.add_food_item(
