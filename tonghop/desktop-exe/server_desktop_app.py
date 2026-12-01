@@ -1,28 +1,33 @@
-"""Native Windows Desktop Server Application (FEFO-Server.exe).
+"""Native Windows Desktop Server Console Application (FEFO-Server.exe).
 
-Embeds the pure Python TCP Socket Server (port 8080, SQLite 3NF) and hosts the
-Server Console UI (/server) inside a native Windows Edge WebView2 window
-(no browser address bar, no browser tabs, no black CMD window).
+Aligned with FEFO-Client.exe and FEFO-Mobile.apk:
+- Defaults to Family Cloud Server Console (https://fefo-quan-ly-thuc-pham.onrender.com/server?mode=server)
+  when Internet is available, so Server Console, Client EXE, and Mobile APK all connect to the SAME server!
+- Automatically falls back to embedded Local TCP Socket Server (:8080 + SQLite 3NF) when offline,
+  or switchable anytime in 1 click from menu: Hệ thống -> Bật & Quản trị Server Cục bộ (Local LAN :8080).
 """
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 import webview
 import webview.menu as wm
 
 PORT = 8080
+CLOUD_BASE = "https://fefo-quan-ly-thuc-pham.onrender.com"
+CLOUD_SERVER_CONSOLE_URL = f"{CLOUD_BASE}/server?mode=server"
 
 
 def _resolve_runtime_paths() -> tuple[Path, Path, Path, Path, Path | None]:
-    """Locate live workspace files if running inside the repo, else portable standalone resources."""
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
         bundle_dir = Path(getattr(sys, "_MEIPASS", exe_dir)).resolve()
@@ -57,12 +62,24 @@ def _resolve_runtime_paths() -> tuple[Path, Path, Path, Path, Path | None]:
     return db_path, schema_path, seed_path, static_root, apk_path
 
 
-def _is_port_open(host: str, port: int, timeout: float = 0.4) -> bool:
+def _is_port_open(host: str, port: int, timeout: float = 0.35) -> bool:
     try:
         with socket.create_connection((host, port), timeout=timeout):
             return True
     except OSError:
         return False
+
+
+def _is_cloud_reachable(timeout: float = 12.0) -> bool:
+    try:
+        req = urllib.request.Request(f"{CLOUD_BASE}/api/status", headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status == 200:
+                payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                return bool(payload.get("ok") or "simulation_date" in payload)
+    except Exception:
+        pass
+    return False
 
 
 def _find_sibling_client_exe() -> Path | None:
@@ -88,11 +105,14 @@ def main() -> None:
         if repo_root not in sys.path:
             sys.path.insert(0, repo_root)
 
-    owns_server = False
-    if not _is_port_open("127.0.0.1", PORT):
+    state = {"owns_local_server": False}
+
+    def ensure_local_server_running() -> None:
+        if _is_port_open("127.0.0.1", PORT):
+            return
         import server.tcp_server as tcp_server
 
-        owns_server = True
+        state["owns_local_server"] = True
         server_thread = threading.Thread(
             target=tcp_server.serve_forever,
             kwargs={"host": "0.0.0.0", "port": PORT},
@@ -100,24 +120,42 @@ def main() -> None:
             daemon=True,
         )
         server_thread.start()
-
         deadline = time.monotonic() + 8.0
         while time.monotonic() < deadline:
             if _is_port_open("127.0.0.1", PORT, timeout=0.25):
                 break
             time.sleep(0.15)
 
+    # Prefer Cloud Server Console (same server as FEFO-Client.exe & FEFO-Mobile.apk!);
+    # if local :8080 is already running or no Internet, fall back cleanly to Local LAN :8080.
+    if _is_cloud_reachable():
+        initial_url = CLOUD_SERVER_CONSOLE_URL
+        initial_title = "Quản trị Máy chủ FEFO — Cloud Console (Render + Turso)"
+    else:
+        ensure_local_server_running()
+        initial_url = f"http://127.0.0.1:{PORT}/server?mode=server"
+        initial_title = f"Quản trị Máy chủ FEFO — Local TCP Server (:{PORT})"
+
     storage_dir = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "FEFO_Desktop" / "ServerWebView2"
     storage_dir.mkdir(parents=True, exist_ok=True)
 
     window = webview.create_window(
-        title="Quản lý Thực phẩm FEFO — Desktop Server Console (TCP :8080)",
-        url=f"http://127.0.0.1:{PORT}/server",
+        title=initial_title,
+        url=initial_url,
         width=1340,
         height=850,
         min_size=(1024, 680),
         background_color="#F8FAFC",
     )
+
+    def open_cloud_console() -> None:
+        window.set_title("Quản trị Máy chủ FEFO — Cloud Console (Render + Turso)")
+        window.load_url(CLOUD_SERVER_CONSOLE_URL)
+
+    def open_local_console() -> None:
+        ensure_local_server_running()
+        window.set_title(f"Quản trị Máy chủ FEFO — Local TCP Server (:{PORT})")
+        window.load_url(f"http://127.0.0.1:{PORT}/server?mode=server")
 
     def open_desktop_client() -> None:
         client_exe = _find_sibling_client_exe()
@@ -125,15 +163,12 @@ def main() -> None:
             subprocess.Popen([str(client_exe)], close_fds=True)
         else:
             webview.create_window(
-                title="Quản lý Thực phẩm FEFO — Desktop Client",
-                url=f"http://127.0.0.1:{PORT}/?device={socket.gethostname()}+(Desktop+App+.EXE)",
+                title="Kho Bếp Gia Đình — Desktop Client",
+                url=f"{CLOUD_BASE}/?mode=client&device={socket.gethostname()}+(PC+App+.EXE)",
                 width=1280,
                 height=820,
                 min_size=(960, 640),
             )
-
-    def reload_console() -> None:
-        window.load_url(f"http://127.0.0.1:{PORT}/server")
 
     def quit_server() -> None:
         window.destroy()
@@ -142,10 +177,11 @@ def main() -> None:
         wm.Menu(
             "Hệ thống",
             [
-                wm.MenuAction("Mở ứng dụng Desktop Client", open_desktop_client),
-                wm.MenuAction("Tải lại Server Console", reload_console),
+                wm.MenuAction("Quản trị Cloud Server (Render.com + Turso)", open_cloud_console),
+                wm.MenuAction("Bật & Quản trị Server Cục bộ (Local LAN :8080)", open_local_console),
                 wm.MenuSeparator(),
-                wm.MenuAction("Tắt Server & Thoát", quit_server),
+                wm.MenuAction("Mở ứng dụng Desktop Client (FEFO-Client.exe)", open_desktop_client),
+                wm.MenuAction("Thoát Server Console", quit_server),
             ],
         ),
     ]
@@ -158,7 +194,7 @@ def main() -> None:
             storage_path=str(storage_dir),
         )
     finally:
-        if owns_server:
+        if state["owns_local_server"]:
             try:
                 from server.database import db_manager
 

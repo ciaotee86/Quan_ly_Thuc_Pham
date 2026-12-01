@@ -1,10 +1,14 @@
 package com.thaybuamaoson.fefomobile;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlarmManager;
 import android.app.AlertDialog;
+import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
@@ -49,6 +53,7 @@ import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
 import java.net.Socket;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -64,20 +69,25 @@ import java.util.concurrent.atomic.AtomicReference;
 
 public class MainActivity extends AppCompatActivity {
 
-    private static final String PREFS_NAME = "fefo_mobile_prefs";
-    private static final String KEY_HOST = "server_host";
-    private static final String KEY_PORT = "server_port";
-    private static final String KEY_SCHEME = "server_scheme";
-    private static final String DEFAULT_HOST = "192.168.1.16";
-    private static final int DEFAULT_PORT = 8080;
-    private static final String DEFAULT_SCHEME = "http";
+    public static final String PREFS_NAME = "fefo_mobile_prefs";
+    public static final String KEY_HOST = "server_host";
+    public static final String KEY_PORT = "server_port";
+    public static final String KEY_SCHEME = "server_scheme";
+    public static final String KEY_MEMBER_NAME = "family_member_name";
+
+    public static final String DEFAULT_CLOUD_HOST = "fefo-quan-ly-thuc-pham.onrender.com";
+    public static final int DEFAULT_CLOUD_PORT = 443;
+    public static final String DEFAULT_CLOUD_SCHEME = "https";
+    private static final int DEFAULT_LAN_PORT = 8080;
 
     private WebView webView;
     private ProgressBar progressBar;
     private ScrollView setupOverlay;
     private TextView statusBanner;
+    private EditText inputMemberName;
     private EditText inputHost;
     private EditText inputPort;
+    private Button btnUseCloud;
     private Button btnScanLan;
     private Button btnConnect;
     private Button btnBackToApp;
@@ -86,14 +96,25 @@ public class MainActivity extends AppCompatActivity {
     private final ExecutorService bgExecutor = Executors.newCachedThreadPool();
     private final AtomicBoolean isScanning = new AtomicBoolean(false);
 
-    private String currentHost = DEFAULT_HOST;
-    private int currentPort = DEFAULT_PORT;
-    private String currentScheme = DEFAULT_SCHEME;
+    private String currentHost = DEFAULT_CLOUD_HOST;
+    private int currentPort = DEFAULT_CLOUD_PORT;
+    private String currentScheme = DEFAULT_CLOUD_SCHEME;
+    private String currentMemberName = "";
     private boolean hasLoadedAppOnce = false;
 
     private ValueCallback<Uri[]> filePathCallback;
     private Uri pendingCameraPhotoUri;
     private ActivityResultLauncher<Intent> fileChooserLauncher;
+    private ActivityResultLauncher<String> notificationPermissionLauncher;
+
+    public static String buildBaseUrl(String host, int port, String scheme) {
+        String s = ("https".equalsIgnoreCase(scheme) || port == 443 || (host != null && host.endsWith(".onrender.com")))
+                ? "https" : "http";
+        if (("https".equals(s) && port == 443) || ("http".equals(s) && port == 80)) {
+            return s + "://" + host;
+        }
+        return s + "://" + host + ":" + port;
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -104,29 +125,48 @@ public class MainActivity extends AppCompatActivity {
         progressBar = findViewById(R.id.progressBar);
         setupOverlay = findViewById(R.id.setupOverlay);
         statusBanner = findViewById(R.id.statusBanner);
+        inputMemberName = findViewById(R.id.inputMemberName);
         inputHost = findViewById(R.id.inputHost);
         inputPort = findViewById(R.id.inputPort);
+        btnUseCloud = findViewById(R.id.btnUseCloud);
         btnScanLan = findViewById(R.id.btnScanLan);
         btnConnect = findViewById(R.id.btnConnect);
         btnBackToApp = findViewById(R.id.btnBackToApp);
 
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        currentHost = prefs.getString(KEY_HOST, DEFAULT_HOST);
-        currentPort = prefs.getInt(KEY_PORT, DEFAULT_PORT);
-        currentScheme = prefs.getString(KEY_SCHEME, currentHost.endsWith(".onrender.com") ? "https" : DEFAULT_SCHEME);
-        inputHost.setText("https".equalsIgnoreCase(currentScheme) ? formatBaseUrl(currentHost, currentPort, currentScheme) : currentHost);
+        currentHost = prefs.getString(KEY_HOST, DEFAULT_CLOUD_HOST);
+        currentPort = prefs.getInt(KEY_PORT, DEFAULT_CLOUD_PORT);
+        currentScheme = prefs.getString(KEY_SCHEME, currentHost.endsWith(".onrender.com") ? "https" : DEFAULT_CLOUD_SCHEME);
+        currentMemberName = prefs.getString(KEY_MEMBER_NAME, "");
+
+        inputMemberName.setText(currentMemberName);
+        inputHost.setText("https".equalsIgnoreCase(currentScheme)
+                ? buildBaseUrl(currentHost, currentPort, currentScheme) : currentHost);
         inputPort.setText(String.valueOf(currentPort));
 
-        setupFileChooserLauncher();
+        setupPermissionAndFileLaunchers();
         setupWebView();
         setupOverlayActions();
         setupBackNavigation();
 
-        // Try immediate connection to saved LAN/Cloud server; fallback to auto-discovery overlay if unreachable
+        ExpiryCheckReceiver.ensureNotificationChannel(this);
+        requestNotificationPermissionIfNeeded();
+        schedulePeriodicExpiryAlerts();
+
+        // Auto-connect directly to saved/default Cloud Gia đình on startup (zero config for family!)
         probeAndOpenServer(currentHost, currentPort, currentScheme, "http".equalsIgnoreCase(currentScheme));
     }
 
-    private void setupFileChooserLauncher() {
+    private void setupPermissionAndFileLaunchers() {
+        notificationPermissionLauncher = registerForActivityResult(
+                new ActivityResultContracts.RequestPermission(),
+                granted -> {
+                    if (granted) {
+                        schedulePeriodicExpiryAlerts();
+                    }
+                }
+        );
+
         fileChooserLauncher = registerForActivityResult(
                 new ActivityResultContracts.StartActivityForResult(),
                 result -> {
@@ -155,6 +195,33 @@ public class MainActivity extends AppCompatActivity {
         );
     }
 
+    private void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+            }
+        }
+    }
+
+    private void schedulePeriodicExpiryAlerts() {
+        try {
+            AlarmManager alarmManager = (AlarmManager) getSystemService(ALARM_SERVICE);
+            if (alarmManager == null) return;
+            Intent intent = new Intent(this, ExpiryCheckReceiver.class);
+            PendingIntent pi = PendingIntent.getBroadcast(
+                    this,
+                    8080,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            );
+            long intervalMs = AlarmManager.INTERVAL_HALF_DAY; // ~2x/day (morning & evening)
+            long firstTrigger = System.currentTimeMillis() + 60_000L * 30L;
+            alarmManager.setInexactRepeating(AlarmManager.RTC_WAKEUP, firstTrigger, intervalMs, pi);
+        } catch (Exception ignored) {
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private void setupWebView() {
         WebSettings settings = webView.getSettings();
@@ -168,7 +235,7 @@ public class MainActivity extends AppCompatActivity {
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
-        settings.setUserAgentString(settings.getUserAgentString() + " FEFOMobileAPK/1.0");
+        settings.setUserAgentString(settings.getUserAgentString() + " FEFOMobileAPK/1.1");
 
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
@@ -197,9 +264,10 @@ public class MainActivity extends AppCompatActivity {
                     String desc = error != null && error.getDescription() != null
                             ? error.getDescription().toString()
                             : "Không kết nối được tới máy chủ";
+                    String cur = buildBaseUrl(currentHost, currentPort, currentScheme);
                     showSetupOverlay(
-                            "Không tải được giao diện từ " + currentHost + ":" + currentPort + " (" + desc + ").\n"
-                                    + "Hãy bấm \"Tự động tìm Server\" hoặc kiểm tra IP LAN trên máy tính.",
+                            "Không tải được giao diện từ " + cur + " (" + desc + ").\n"
+                                    + "Hãy bấm Cloud Gia đình hoặc Tìm LAN Wi-Fi để thử lại.",
                             true
                     );
                 }
@@ -267,26 +335,42 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void setupOverlayActions() {
+        btnUseCloud.setOnClickListener(v -> {
+            saveMemberName(inputMemberName.getText().toString().trim());
+            inputHost.setText(buildBaseUrl(DEFAULT_CLOUD_HOST, DEFAULT_CLOUD_PORT, DEFAULT_CLOUD_SCHEME));
+            inputPort.setText(String.valueOf(DEFAULT_CLOUD_PORT));
+            probeAndOpenServer(DEFAULT_CLOUD_HOST, DEFAULT_CLOUD_PORT, DEFAULT_CLOUD_SCHEME, false);
+        });
+
         btnConnect.setOnClickListener(v -> {
+            saveMemberName(inputMemberName.getText().toString().trim());
             String rawHost = inputHost.getText().toString().trim();
             String rawPort = inputPort.getText().toString().trim();
             ParsedEndpoint parsed = parseUserEndpoint(rawHost, rawPort);
             if (parsed == null) {
-                setBanner("Vui lòng nhập địa chỉ IP máy chủ hợp lệ (ví dụ: 192.168.1.16).", true);
+                setBanner("Vui lòng nhập địa chỉ Cloud HTTPS hoặc IP LAN hợp lệ.", true);
                 return;
             }
-            inputHost.setText(parsed.host);
-            inputHost.setText("https".equalsIgnoreCase(parsed.scheme) ? formatBaseUrl(parsed.host, parsed.port, parsed.scheme) : parsed.host);
+            inputHost.setText("https".equalsIgnoreCase(parsed.scheme)
+                    ? buildBaseUrl(parsed.host, parsed.port, parsed.scheme) : parsed.host);
             inputPort.setText(String.valueOf(parsed.port));
             probeAndOpenServer(parsed.host, parsed.port, parsed.scheme, false);
         });
 
         btnScanLan.setOnClickListener(v -> {
-            int port = parsePortSafe(inputPort.getText().toString().trim());
-            startLanAutoDiscovery(port, false);
+            saveMemberName(inputMemberName.getText().toString().trim());
+            startLanAutoDiscovery(DEFAULT_LAN_PORT, false);
         });
 
-        btnBackToApp.setOnClickListener(v -> setupOverlay.setVisibility(View.GONE));
+        btnBackToApp.setOnClickListener(v -> {
+            String newName = inputMemberName.getText().toString().trim();
+            boolean nameChanged = !newName.equals(currentMemberName);
+            saveMemberName(newName);
+            setupOverlay.setVisibility(View.GONE);
+            if (nameChanged) {
+                webView.loadUrl(buildMobileAppUrl(currentHost, currentPort, currentScheme));
+            }
+        });
     }
 
     private void setupBackNavigation() {
@@ -301,13 +385,31 @@ public class MainActivity extends AppCompatActivity {
                     webView.goBack();
                     return;
                 }
+                String curUrl = buildBaseUrl(currentHost, currentPort, currentScheme);
+                String who = TextUtils.isEmpty(currentMemberName) ? buildDeviceLabel() : currentMemberName;
+                String[] actions = new String[]{
+                        "Đổi Tên thành viên / Đổi Cloud ↔ LAN",
+                        "Kiểm tra & hiện thông báo nhắc hạn FEFO ngay",
+                        "Tải lại dữ liệu tủ lạnh",
+                        "Thoát ứng dụng"
+                };
                 new AlertDialog.Builder(MainActivity.this)
-                        .setTitle("Quản lý Thực phẩm FEFO")
-                        .setMessage("Đang kết nối: " + currentHost + ":" + currentPort)
-                        .setPositiveButton("Đổi IP Server", (d, w) ->
-                                showSetupOverlay("Đang kết nối tới " + currentHost + ":" + currentPort + ". Bạn có thể quét Wi-Fi hoặc nhập IP mới.", false))
-                        .setNeutralButton("Tải lại", (d, w) -> webView.reload())
-                        .setNegativeButton("Thoát app", (d, w) -> finish())
+                        .setTitle("Thực Phẩm FEFO · " + who)
+                        .setItems(actions, (d, which) -> {
+                            if (which == 0) {
+                                showSetupOverlay("Đang kết nối: " + curUrl + "\nBạn có thể đổi Tên thành viên hoặc chuyển giữa Cloud ↔ LAN.", false);
+                            } else if (which == 1) {
+                                Toast.makeText(MainActivity.this, "Đang kiểm tra thực phẩm sắp hết hạn...", Toast.LENGTH_SHORT).show();
+                                bgExecutor.execute(() -> {
+                                    String msg = ExpiryCheckReceiver.checkAndNotify(MainActivity.this, true);
+                                    mainHandler.post(() -> Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show());
+                                });
+                            } else if (which == 2) {
+                                webView.reload();
+                            } else if (which == 3) {
+                                finish();
+                            }
+                        })
                         .show();
             }
         });
@@ -319,21 +421,22 @@ public class MainActivity extends AppCompatActivity {
         statusBanner.setTextColor(ContextCompat.getColor(this, isError ? R.color.danger_text : R.color.brand_teal_dark));
     }
 
-    private String formatBaseUrl(String host, int port, String scheme) {
-        String s = ("https".equalsIgnoreCase(scheme) || port == 443 || (host != null && host.endsWith(".onrender.com")))
-                ? "https" : "http";
-        if (("https".equals(s) && port == 443) || ("http".equals(s) && port == 80)) {
-            return s + "://" + host;
-        }
-        return s + "://" + host + ":" + port;
-    }
-
     private void showSetupOverlay(String message, boolean isError) {
-        inputHost.setText("https".equalsIgnoreCase(currentScheme) ? formatBaseUrl(currentHost, currentPort, currentScheme) : currentHost);
+        inputMemberName.setText(currentMemberName);
+        inputHost.setText("https".equalsIgnoreCase(currentScheme)
+                ? buildBaseUrl(currentHost, currentPort, currentScheme) : currentHost);
         inputPort.setText(String.valueOf(currentPort));
         btnBackToApp.setVisibility(hasLoadedAppOnce ? View.VISIBLE : View.GONE);
         setBanner(message, isError);
         setupOverlay.setVisibility(View.VISIBLE);
+    }
+
+    private void saveMemberName(String name) {
+        currentMemberName = name != null ? name.trim() : "";
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putString(KEY_MEMBER_NAME, currentMemberName)
+                .apply();
     }
 
     private void saveEndpoint(String host, int port, String scheme) {
@@ -348,32 +451,42 @@ public class MainActivity extends AppCompatActivity {
                 .apply();
     }
 
+    private String buildMobileAppUrl(String host, int port, String scheme) {
+        String base = buildBaseUrl(host, port, scheme);
+        try {
+            String encoded = URLEncoder.encode(buildDeviceLabel(), "UTF-8");
+            return base + "/mobile/?device=" + encoded;
+        } catch (Exception e) {
+            return base + "/mobile/";
+        }
+    }
+
     private void probeAndOpenServer(String host, int port, String scheme, boolean autoScanOnFail) {
         btnConnect.setEnabled(false);
-        String baseUrl = formatBaseUrl(host, port, scheme);
+        String baseUrl = buildBaseUrl(host, port, scheme);
         boolean isHttps = baseUrl.startsWith("https://");
-        setBanner("Đang kết nối tới " + baseUrl + "...", false);
+        setBanner(isHttps
+                ? "Đang kết nối Cloud Gia đình (" + baseUrl + ")...\n(Nếu server vừa ngủ, có thể mất 10–25 giây để thức dậy)"
+                : "Đang kết nối LAN (" + baseUrl + ")...", false);
 
         bgExecutor.execute(() -> {
-            ServerProbeResult probe = probeFefoServer(host, port, scheme, isHttps ? 12000 : 1800);
+            ServerProbeResult probe = probeFefoServer(host, port, scheme, isHttps ? 25000 : 1800);
             mainHandler.post(() -> {
                 btnConnect.setEnabled(true);
                 if (probe.ok) {
                     saveEndpoint(host, port, scheme);
-                    String targetUrl = baseUrl + "/mobile/";
-                    setBanner("Đã kết nối Server (" + baseUrl + ")! Đang mở ứng dụng...", false);
-                    webView.loadUrl(targetUrl);
+                    setBanner("Đã kết nối (" + baseUrl + ")! Đang mở Tủ lạnh Gia đình...", false);
+                    webView.loadUrl(buildMobileAppUrl(host, port, scheme));
                     setupOverlay.setVisibility(View.GONE);
+                    // Trigger a silent check for expiring items right after connecting
+                    bgExecutor.execute(() -> ExpiryCheckReceiver.checkAndNotify(MainActivity.this, false));
                 } else {
                     String extra = isHttps
-                            ? " Nếu dùng Render Free lần đầu, đợi 15–30s để Server thức dậy rồi bấm Kết nối lại!"
-                            : " Đảm bảo máy tính đã chạy Server và chung mạng Wi-Fi.";
-                    showSetupOverlay(
-                            "Chưa kết nối được tới " + baseUrl + "." + extra,
-                            true
-                    );
+                            ? " Hãy kiểm tra 4G/Wi-Fi hoặc đợi vài giây rồi bấm Cloud Gia đình lại."
+                            : " Đảm bảo máy tính đã chạy FEFO-Server.exe và chung mạng Wi-Fi.";
+                    showSetupOverlay("Chưa kết nối được tới " + baseUrl + "." + extra, true);
                     if (autoScanOnFail && !isHttps) {
-                        startLanAutoDiscovery(port, true);
+                        startLanAutoDiscovery(DEFAULT_LAN_PORT, true);
                     }
                 }
             });
@@ -383,24 +496,19 @@ public class MainActivity extends AppCompatActivity {
     private void startLanAutoDiscovery(int port, boolean autoConnectIfFound) {
         if (!isScanning.compareAndSet(false, true)) return;
         btnScanLan.setEnabled(false);
-        btnScanLan.setText("Đang quét mạng Wi-Fi LAN...");
-        setBanner("Đang quét toàn bộ mạng Wi-Fi hiện tại để tìm Máy chủ TCP cổng " + port + "...", false);
+        btnScanLan.setText("Đang quét...");
+        setBanner("Đang quét toàn bộ mạng Wi-Fi để tìm Máy chủ LAN cổng " + port + "...", false);
 
         bgExecutor.execute(() -> {
             List<String> candidates = new ArrayList<>();
-            // 1. Emulator host loopback + saved IP first
             candidates.add("10.0.2.2");
-            if (!TextUtils.isEmpty(currentHost) && !candidates.contains(currentHost)) {
+            if (!TextUtils.isEmpty(currentHost) && "http".equalsIgnoreCase(currentScheme) && !candidates.contains(currentHost)) {
                 candidates.add(currentHost);
             }
-            // 2. Discover local phone IPv4 subnet(s)
-            List<String> prefixes = getLocalIpv4Prefixes();
-            for (String prefix : prefixes) {
+            for (String prefix : getLocalIpv4Prefixes()) {
                 for (int i = 1; i <= 254; i++) {
                     String ip = prefix + i;
-                    if (!candidates.contains(ip)) {
-                        candidates.add(ip);
-                    }
+                    if (!candidates.contains(ip)) candidates.add(ip);
                 }
             }
 
@@ -413,9 +521,7 @@ public class MainActivity extends AppCompatActivity {
                     if (found.get() != null) return;
                     if (isTcpPortOpen(ip, port, 320)) {
                         ServerProbeResult res = probeFefoServer(ip, port, "http", 900);
-                        if (res.ok) {
-                            found.compareAndSet(null, res);
-                        }
+                        if (res.ok) found.compareAndSet(null, res);
                     }
                 }));
             }
@@ -433,28 +539,22 @@ public class MainActivity extends AppCompatActivity {
             mainHandler.post(() -> {
                 isScanning.set(false);
                 btnScanLan.setEnabled(true);
-                btnScanLan.setText("Tự động tìm Server trong mạng Wi-Fi");
+                btnScanLan.setText("Tìm LAN Wi-Fi");
 
                 if (discovered != null) {
                     inputHost.setText(discovered.host);
                     inputPort.setText(String.valueOf(discovered.port));
-                    String wifiInfo = !TextUtils.isEmpty(discovered.wifiSsid)
-                            ? " (Wi-Fi: " + discovered.wifiSsid + ")"
-                            : "";
-                    setBanner("Tìm thấy Máy chủ FEFO tại " + discovered.host + ":" + discovered.port + wifiInfo + "!", false);
+                    String wifiInfo = !TextUtils.isEmpty(discovered.wifiSsid) ? " (Wi-Fi: " + discovered.wifiSsid + ")" : "";
+                    setBanner("Tìm thấy Máy chủ LAN tại " + discovered.host + ":" + discovered.port + wifiInfo + "!", false);
                     if (autoConnectIfFound) {
                         saveEndpoint(discovered.host, discovered.port, "http");
-                        webView.loadUrl("http://" + discovered.host + ":" + discovered.port + "/mobile/");
+                        webView.loadUrl(buildMobileAppUrl(discovered.host, discovered.port, "http"));
                         setupOverlay.setVisibility(View.GONE);
                     } else {
-                        Toast.makeText(MainActivity.this, "Đã tìm thấy Server: " + discovered.host, Toast.LENGTH_SHORT).show();
+                        Toast.makeText(MainActivity.this, "Đã tìm thấy Server LAN: " + discovered.host, Toast.LENGTH_SHORT).show();
                     }
                 } else {
-                    setBanner(
-                            "Không tìm thấy Máy chủ FEFO trong mạng Wi-Fi hiện tại (cổng " + port + ").\n"
-                                    + "Hãy bật 0_MO_DEMO_BAO_CAO.bat & MO_FIREWALL_LAN_8080.bat trên máy tính rồi thử lại.",
-                            true
-                    );
+                    setBanner("Không thấy Server LAN trong Wi-Fi hiện tại. Bạn có thể bấm \"Cloud Gia đình\" để dùng qua Internet!", true);
                 }
             });
         });
@@ -472,26 +572,22 @@ public class MainActivity extends AppCompatActivity {
     private ServerProbeResult probeFefoServer(String host, int port, String scheme, int timeoutMs) {
         HttpURLConnection conn = null;
         try {
-            URL url = new URL(formatBaseUrl(host, port, scheme) + "/api/status");
+            URL url = new URL(buildBaseUrl(host, port, scheme) + "/api/status");
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(timeoutMs);
             conn.setReadTimeout(timeoutMs);
             conn.setRequestProperty("Accept", "application/json");
-            int code = conn.getResponseCode();
-            if (code == 200) {
+            if (conn.getResponseCode() == 200) {
                 StringBuilder sb = new StringBuilder();
                 try (BufferedReader reader = new BufferedReader(
                         new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
                     String line;
-                    while ((line = reader.readLine()) != null) {
-                        sb.append(line);
-                    }
+                    while ((line = reader.readLine()) != null) sb.append(line);
                 }
                 JSONObject json = new JSONObject(sb.toString());
                 if (json.optBoolean("ok", false) || json.has("simulation_date")) {
-                    String ssid = json.optString("wifi_ssid", "");
-                    return new ServerProbeResult(true, host, port, ssid);
+                    return new ServerProbeResult(true, host, port, json.optString("wifi_ssid", ""));
                 }
             }
         } catch (Exception ignored) {
@@ -510,11 +606,8 @@ public class MainActivity extends AppCompatActivity {
                     if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
                         String ip = addr.getHostAddress();
                         if (ip != null && ip.contains(".")) {
-                            int lastDot = ip.lastIndexOf('.');
-                            String prefix = ip.substring(0, lastDot + 1);
-                            if (!prefixes.contains(prefix)) {
-                                prefixes.add(prefix);
-                            }
+                            String prefix = ip.substring(0, ip.lastIndexOf('.') + 1);
+                            if (!prefixes.contains(prefix)) prefixes.add(prefix);
                         }
                     }
                 }
@@ -527,9 +620,9 @@ public class MainActivity extends AppCompatActivity {
     private int parsePortSafe(String rawPort) {
         try {
             int p = Integer.parseInt(rawPort);
-            return (p > 0 && p <= 65535) ? p : DEFAULT_PORT;
+            return (p > 0 && p <= 65535) ? p : DEFAULT_LAN_PORT;
         } catch (Exception e) {
-            return DEFAULT_PORT;
+            return DEFAULT_LAN_PORT;
         }
     }
 
@@ -552,11 +645,8 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
-        // Strip trailing path if user pasted 192.168.1.16:8080/mobile/
         int slashIdx = clean.indexOf('/');
-        if (slashIdx >= 0) {
-            clean = clean.substring(0, slashIdx);
-        }
+        if (slashIdx >= 0) clean = clean.substring(0, slashIdx);
 
         if (clean.contains(":")) {
             String[] parts = clean.split(":", 2);
@@ -573,19 +663,16 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private String buildDeviceLabel() {
+        if (!TextUtils.isEmpty(currentMemberName)) {
+            return currentMemberName + " (Android APK)";
+        }
         String brand = Build.MANUFACTURER != null ? Build.MANUFACTURER.trim() : "";
         String model = Build.MODEL != null ? Build.MODEL.trim() : "";
-        String combined;
-        if (model.toLowerCase(Locale.ROOT).startsWith(brand.toLowerCase(Locale.ROOT))) {
-            combined = model;
-        } else {
-            combined = (brand + " " + model).trim();
-        }
-        if (TextUtils.isEmpty(combined)) {
-            return "Android App (APK)";
-        }
-        String capitalized = combined.substring(0, 1).toUpperCase(Locale.ROOT) + combined.substring(1);
-        return capitalized + " (APK)";
+        String combined = model.toLowerCase(Locale.ROOT).startsWith(brand.toLowerCase(Locale.ROOT))
+                ? model
+                : (brand + " " + model).trim();
+        if (TextUtils.isEmpty(combined)) return "Android App (APK)";
+        return combined.substring(0, 1).toUpperCase(Locale.ROOT) + combined.substring(1) + " (APK)";
     }
 
     private final class AndroidBridge {
@@ -607,7 +694,8 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void openServerSetup() {
             mainHandler.post(() -> showSetupOverlay(
-                    "Đang kết nối tới " + currentHost + ":" + currentPort + ". Chọn Tự tìm Server hoặc nhập IP mới:",
+                    "Đang kết nối: " + buildBaseUrl(currentHost, currentPort, currentScheme)
+                            + "\nBạn có thể đổi Tên thành viên hoặc chuyển giữa Cloud ↔ LAN:",
                     false
             ));
         }
@@ -618,7 +706,8 @@ public class MainActivity extends AppCompatActivity {
                 if (TextUtils.isEmpty(host)) return;
                 ParsedEndpoint parsed = parseUserEndpoint(host, String.valueOf(port));
                 if (parsed == null) return;
-                inputHost.setText("https".equalsIgnoreCase(parsed.scheme) ? formatBaseUrl(parsed.host, parsed.port, parsed.scheme) : parsed.host);
+                inputHost.setText("https".equalsIgnoreCase(parsed.scheme)
+                        ? buildBaseUrl(parsed.host, parsed.port, parsed.scheme) : parsed.host);
                 inputPort.setText(String.valueOf(parsed.port));
                 probeAndOpenServer(parsed.host, parsed.port, parsed.scheme, false);
             });
