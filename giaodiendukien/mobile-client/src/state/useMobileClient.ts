@@ -478,8 +478,6 @@ export function useMobileClient() {
             const activeInvFilter = runOpts.overrideInventoryFilter ?? latest.inventoryFilter;
             const activeStatsRange = runOpts.overrideStatsRange ?? latest.statsRange;
             const activeAuditFilter = runOpts.overrideAuditFilter ?? latest.auditActionFilter;
-            const activeFefoArea = runOpts.overrideFefoArea ?? latest.fefoAreaFilter;
-            const activeFefoPriority = runOpts.overrideFefoPriority ?? latest.fefoPriorityFilter;
             const activeFocusItem = runOpts.overrideFocusItemId ?? latest.recipesFocusItemId;
 
             const [
@@ -493,8 +491,8 @@ export function useMobileClient() {
               aiPresetsRes,
             ] = await Promise.all([
               transport.request('GET_FEFO_LIST', {
-                area_type: activeFefoArea,
-                priority_level: activeFefoPriority,
+                area_type: 'all',
+                priority_level: 'all',
               }),
               transport.request('SEARCH_FOOD_ITEMS', undefined),
               transport.request(
@@ -812,8 +810,8 @@ export function useMobileClient() {
       const snap = transport.getSnapshot();
       if (snap.connection_state === 'CONNECTED' && !snap.simulated_network_offline) {
         const res = await transport.request('GET_FEFO_LIST', {
-          area_type: area,
-          priority_level: priority,
+          area_type: 'all',
+          priority_level: 'all',
         });
         if (res.ok) {
           setFefoResult(res.data);
@@ -1281,6 +1279,20 @@ export function useMobileClient() {
     };
   }, [fefoResult, snapshot.cache.fefo_items]);
 
+  // Keep true counts for both "Trong tủ" & "Ngoài tủ" regardless of which area chip is active
+  const fefoAreaCounts = useMemo(() => {
+    const source = fefoResult?.items ?? snapshot.cache.fefo_items;
+    const scopedByPriority =
+      fefoPriorityFilter === 'all'
+        ? source
+        : source.filter((item) => item.priority_level === fefoPriorityFilter);
+    return {
+      all: scopedByPriority.length,
+      fridge: scopedByPriority.filter((item) => item.area_type === 'Trong tủ lạnh').length,
+      outside: scopedByPriority.filter((item) => item.area_type === 'Ngoài tủ lạnh').length,
+    };
+  }, [fefoPriorityFilter, fefoResult?.items, snapshot.cache.fefo_items]);
+
   const auditLogs = useMemo<GetAuditLogsResult | null>(() => {
     if (!isOfflineReadOnly && serverAuditLogs) {
       return serverAuditLogs;
@@ -1329,6 +1341,7 @@ export function useMobileClient() {
     fefoResult,
     visibleFefoItems,
     fefoCountsByPriority,
+    fefoAreaCounts,
     fefoAreaFilter,
     fefoPriorityFilter,
     allInventoryItems,

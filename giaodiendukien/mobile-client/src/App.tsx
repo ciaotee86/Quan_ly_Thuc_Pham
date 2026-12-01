@@ -147,6 +147,7 @@ export function App() {
         <HomeFefoScreen
           items={client.visibleFefoItems}
           countsByPriority={client.fefoCountsByPriority}
+          areaCounts={client.fefoAreaCounts}
           expiredExcludedCount={client.fefoResult?.expired_excluded_count ?? 0}
           selectedArea={client.fefoAreaFilter}
           selectedPriority={client.fefoPriorityFilter}

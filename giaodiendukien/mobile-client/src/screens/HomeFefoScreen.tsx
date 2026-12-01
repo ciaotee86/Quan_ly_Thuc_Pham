@@ -25,6 +25,7 @@ import { FoodCategoryIcon } from '../components/FoodCategoryIcon';
 interface HomeFefoScreenProps {
   items: FefoRecommendationItem[];
   countsByPriority: { Cao: number; 'Trung bình': number; Thấp: number };
+  areaCounts?: { all: number; fridge: number; outside: number };
   expiredExcludedCount: number;
   selectedArea: AreaType | 'all';
   selectedPriority: FefoPriorityLevel | 'all';
@@ -47,6 +48,7 @@ interface HomeFefoScreenProps {
 export function HomeFefoScreen({
   items,
   countsByPriority,
+  areaCounts,
   expiredExcludedCount,
   selectedArea,
   selectedPriority,
@@ -72,8 +74,10 @@ export function HomeFefoScreen({
   const expiringSoonCount = alerts?.expiring_soon_items.length ?? 0;
   const hasUrgentBanner = expiredCount > 0 || expiringSoonCount > 0;
 
-  const fridgeCount = items.filter((i) => i.area_type === 'Trong tủ lạnh').length;
-  const outsideCount = items.filter((i) => i.area_type === 'Ngoài tủ lạnh').length;
+  const fridgeCount =
+    areaCounts?.fridge ?? items.filter((i) => i.area_type === 'Trong tủ lạnh').length;
+  const outsideCount =
+    areaCounts?.outside ?? items.filter((i) => i.area_type === 'Ngoài tủ lạnh').length;
 
   const togglePriority = (priority: FefoPriorityLevel) => {
     onChangeFilter(selectedArea, selectedPriority === priority ? 'all' : priority);
