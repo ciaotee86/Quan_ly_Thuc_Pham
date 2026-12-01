@@ -344,7 +344,7 @@ export class SimulatedServerNode {
           this.syncRetryTimer = null;
         }
 
-        if (typeof res.dataVersion === 'number' && res.dataVersion > this.lastSyncedDataVersion) {
+        if (typeof res.dataVersion === 'number' && res.dataVersion > 0) {
           this.lastSyncedDataVersion = res.dataVersion;
         }
         this.db = res.db;
@@ -645,7 +645,8 @@ export class SimulatedServerNode {
           if (
             this.pythonLiveEnabled &&
             typeof parsed.data_version === 'number' &&
-            parsed.data_version > this.lastSyncedDataVersion
+            parsed.data_version > 0 &&
+            parsed.data_version !== this.lastSyncedDataVersion
           ) {
             void this.syncFromPythonServer(true, 'Tự đồng bộ dữ liệu mới nhất sau khi kết nối lại', 'Cloud Server');
           }
@@ -832,7 +833,7 @@ export class SimulatedServerNode {
         if (sourceClientId && this.activeSseClientId && sourceClientId === this.activeSseClientId) {
           return;
         }
-        if (dataVersion > 0 && dataVersion <= this.lastSyncedDataVersion) {
+        if (dataVersion > 0 && dataVersion === this.lastSyncedDataVersion) {
           return;
         }
         const actionLabels: Record<string, string> = {

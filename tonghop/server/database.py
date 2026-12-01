@@ -20,6 +20,7 @@ import os
 import sqlite3
 import ssl
 import threading
+import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
@@ -437,7 +438,8 @@ class DatabaseManager:
             return
         self.lock = threading.RLock()
         self._conn: Optional[sqlite3.Connection] = None
-        self._db_version: int = 1
+        # Seed monotonic version with epoch ms so Render restarts never reset version below open clients
+        self._db_version: int = int(time.time() * 1000)
         self._initialized = True
         self.configure(db_path=db_path, schema_path=schema_path, seed_path=seed_path)
 
