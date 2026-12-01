@@ -29,7 +29,7 @@ def get_status() -> Dict[str, Any]:
     cfg = _config_model.get_config()
     db_backend = cfg.get("db_backend", "sqlite3_local")
     db_label = (
-        "Turso Cloud SQLite (libSQL Embedded Replica)"
+        "Turso Cloud SQLite (Hrana HTTP v2)"
         if db_backend == "turso_libsql"
         else "SQLite 3NF + Unstructured Settings/Recipes (WAL)"
     )
