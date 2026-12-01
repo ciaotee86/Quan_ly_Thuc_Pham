@@ -13,3 +13,4 @@ export * from './engine/analytics-aggregator';
 
 export * from './protocol/simulated-server-node';
 export * from './protocol/client-transport';
+export { compressImageFileToBase64 } from './protocol/python-live-bridge';

@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  compressImageFileToBase64,
   shiftIsoDate,
   type AiScanPreset,
   type AiScanResult,
@@ -91,6 +92,8 @@ export function FoodFormModal({
   const [aiPanelOpen, setAiPanelOpen] = useState(initialOpenAi);
   const [selectedPresetId, setSelectedPresetId] = useState(aiPresets[0]?.preset_id ?? '');
   const [uploadedFileName, setUploadedFileName] = useState<string>('');
+  const [uploadedBase64, setUploadedBase64] = useState<string>('');
+  const [uploadedMimeType, setUploadedMimeType] = useState<string>('image/jpeg');
   const [uploadedPreviewUrl, setUploadedPreviewUrl] = useState<string | null>(null);
   const [simulateBlur, setSimulateBlur] = useState(false);
   const [aiScanning, setAiScanning] = useState(false);
@@ -129,6 +132,7 @@ export function FoodFormModal({
     setAiError(null);
     setAiHighlightedFields(new Set());
     setUploadedFileName('');
+    setUploadedBase64('');
     setUploadedPreviewUrl(null);
     setSimulateBlur(false);
     setAiPanelOpen(Boolean(initialOpenAi));
@@ -180,16 +184,26 @@ export function FoodFormModal({
 
   if (!open) return null;
 
-  const handleImageUpload = (e: ChangeEvent<HTMLInputElement>, target: 'ai' | 'product') => {
+  const handleImageUpload = async (e: ChangeEvent<HTMLInputElement>, target: 'ai' | 'product') => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (target === 'ai') {
+      setUploadedFileName(file.name);
+      try {
+        const compressed = await compressImageFileToBase64(file, 1024, 0.82);
+        setUploadedBase64(compressed.base64);
+        setUploadedMimeType(compressed.mimeType);
+        setUploadedPreviewUrl(compressed.previewDataUrl);
+      } catch {
+        setUploadedBase64('');
+        setUploadedPreviewUrl(null);
+      }
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-      if (target === 'ai') {
-        setUploadedFileName(file.name);
-        setUploadedPreviewUrl(dataUrl || null);
-      } else if (dataUrl) {
+      if (dataUrl) {
         setImageUrl(dataUrl);
       }
     };
@@ -204,6 +218,8 @@ export function FoodFormModal({
     const res = await node.executeDesktopAction('SCAN_FOOD_IMAGE', {
       preset_id: uploadedFileName ? undefined : selectedPresetId || undefined,
       file_name: uploadedFileName || undefined,
+      image_base64: uploadedFileName && uploadedBase64 ? uploadedBase64 : undefined,
+      image_mime_type: uploadedMimeType,
       simulated_blur: simulateBlur,
     });
 
@@ -367,7 +383,7 @@ export function FoodFormModal({
                 <div className="ai-assistant-header">
                   <div className="inline-icon-text">
                     <Sparkles size={15} className="text-accent" />
-                    <strong>Trợ lý AI Vision Scan (FR-03 — Giả lập OCR Nhãn / Hóa đơn)</strong>
+                    <strong>Trợ lý AI Vision Scan (FR-03 — Gemini Vision / Quét nhãn & Hóa đơn)</strong>
                   </div>
                   <button
                     type="button"
@@ -389,6 +405,7 @@ export function FoodFormModal({
                           onChange={(e) => {
                             setSelectedPresetId(e.target.value);
                             setUploadedFileName('');
+                            setUploadedBase64('');
                             setUploadedPreviewUrl(null);
                           }}
                           data-testid="dsk-m01-ai-preset-select"
