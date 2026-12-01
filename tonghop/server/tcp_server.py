@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 from http import HTTPStatus
 from pathlib import Path
@@ -87,6 +88,19 @@ class ServiceUnavailableError(Exception):
 
 def _local_timestamp() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _resolve_client_ip(headers: dict[str, str], client_address: tuple[str, int]) -> str:
+    """Resolve real client IP behind Render/reverse proxy (X-Forwarded-For) or direct TCP peer."""
+    xff = headers.get("x-forwarded-for", "").strip()
+    if xff:
+        first_ip = xff.split(",")[0].strip()
+        if first_ip:
+            return first_ip
+    real_ip = headers.get("x-real-ip", "").strip()
+    if real_ip:
+        return real_ip
+    return client_address[0]
 
 
 def _infer_device_name(query_device: str, user_agent: str, ip_address: str) -> str:
@@ -232,6 +246,25 @@ class SseBroker:
                 pass
         return delivered
 
+    def publish_to_role(self, target_role: str, event_name: str, data: dict[str, Any]) -> int:
+        with self._lock:
+            queues = [e["queue"] for e in self._subscribers if e.get("role", "client") == target_role]
+        delivered = 0
+        for sub_queue in queues:
+            try:
+                sub_queue.put_nowait((event_name, data))
+                delivered += 1
+            except queue.Full:
+                pass
+        return delivered
+
+    def find_device_by_ip(self, ip_address: str) -> str:
+        with self._lock:
+            for entry in reversed(self._subscribers):
+                if entry.get("role", "client") != "server" and entry.get("ip_address") == ip_address:
+                    return str(entry.get("device_name") or ip_address)
+        return ""
+
     @property
     def subscriber_count(self) -> int:
         with self._lock:
@@ -239,6 +272,130 @@ class SseBroker:
 
 
 SSE_BROKER = SseBroker()
+
+_TRACE_LOCK = threading.Lock()
+_SERVER_TRACES: deque[dict[str, Any]] = deque(maxlen=120)
+_TRACE_SEQ = 0
+
+
+def _get_recent_traces(limit: int = 40) -> list[dict[str, Any]]:
+    with _TRACE_LOCK:
+        return list(_SERVER_TRACES)[:limit]
+
+
+def _summarize_api_trace(
+    method: str,
+    path: str,
+    payload: dict[str, Any],
+    status: int,
+    result: Any,
+) -> str:
+    if status >= 400:
+        err = result.get("error") if isinstance(result, dict) else str(result or "")
+        return f"HTTP {status} · {err or 'Yêu cầu thất bại'}"
+
+    if path == "/api/food/add":
+        name = payload.get("food_name") or (result.get("food_name") if isinstance(result, dict) else "") or f"food#{payload.get('food_id', '?')}"
+        qty = payload.get("quantity", payload.get("current_quantity", ""))
+        return f"Nhập kho mới: {name} (SL: {qty}) -> lưu CSDL"
+    if path == "/api/food/use":
+        qty = payload.get("quantity", payload.get("quantity_used", ""))
+        item_id = payload.get("item_id", "?")
+        return f"Xuất dùng nguyên tử lô #{item_id} (SL: {qty}) -> ACID RLock OK"
+    if path == "/api/food/update":
+        return f"Cập nhật thông tin lô #{payload.get('item_id', '?')}"
+    if path == "/api/food/adjust":
+        return f"Kiểm kê điều chỉnh lô #{payload.get('item_id', '?')} -> SL mới: {payload.get('new_quantity', payload.get('quantity', '?'))}"
+    if path == "/api/food/delete":
+        return f"Xóa mềm / tiêu hủy lô #{payload.get('item_id', '?')} (giữ Audit Trail)"
+    if path == "/api/fefo":
+        cnt = len(result.get("items", [])) if isinstance(result, dict) else (len(result) if isinstance(result, list) else 0)
+        return f"Tính toán xếp hạng FEFO -> trả {cnt} lô thực phẩm"
+    if path == "/api/inventory":
+        cnt = len(result.get("items", [])) if isinstance(result, dict) else (len(result) if isinstance(result, list) else 0)
+        return f"Truy vấn danh sách tồn kho -> {cnt} lô"
+    if path == "/api/alerts":
+        if isinstance(result, dict):
+            e = len(result.get("expired_items", []))
+            s = len(result.get("expiring_soon_items", []))
+            l = len(result.get("low_stock_items", []))
+            return f"Quét cảnh báo kép -> {e} hết hạn, {s} sắp hết hạn, {l} sắp hết tồn"
+        return "Quét cảnh báo hết hạn & tồn kho thấp"
+    if path == "/api/shopping-list":
+        return "Tạo danh sách đi chợ thông minh gom 3 quầy siêu thị"
+    if path == "/api/recipes/suggest":
+        cnt = len(result) if isinstance(result, list) else len(result.get("recipes", [])) if isinstance(result, dict) else 0
+        return f"Gợi ý món ăn cứu đồ cận hạn (FEFO Match Score) -> {cnt} món"
+    if path == "/api/recipes":
+        return "Tải danh sách công thức món ăn"
+    if path == "/api/catalogs":
+        return "Tải danh mục loại, đơn vị, vị trí & thực phẩm"
+    if path == "/api/audit-log":
+        cnt = len(result) if isinstance(result, list) else len(result.get("logs", [])) if isinstance(result, dict) else 0
+        return f"Truy xuất nhật ký biến động kho (Audit Trail) -> {cnt} bản ghi"
+    if path == "/api/simulation/date":
+        return f"Đổi mốc ngày hệ thống -> {payload.get('simulation_date') or payload.get('new_date') or '?'}"
+    if path == "/api/system/config":
+        return "Cập nhật cấu hình ngưỡng FEFO & hệ thống vào CSDL"
+    if path == "/api/system/snapshot":
+        return "Tạo bản sao lưu SQLite Snapshot (seed_backup.db)"
+    if path == "/api/system/reset":
+        return "Khôi phục dữ liệu mẫu 1 chạm (Quick Reset)"
+    if path == "/api/system/runtime-control":
+        return f"Điều khiển Runtime Server (Listener/DB/Fault)"
+    if path == "/api/system/disconnect-client":
+        return f"Ngắt phiên kết nối client_id={payload.get('client_id', '?')}"
+    if path.startswith("/api/catalogs/") or path.startswith("/api/recipes/"):
+        return f"Cập nhật danh mục/công thức ({path})"
+    return f"Xử lý {method} {path} -> HTTP {status}"
+
+
+def _record_server_trace(
+    *,
+    method: str,
+    path: str,
+    status: int,
+    latency_ms: float,
+    client_ip: str,
+    req_headers: dict[str, str],
+    payload: dict[str, Any],
+    result: Any,
+) -> None:
+    global _TRACE_SEQ
+    if method in ("OPTIONS", "HEAD"):
+        return
+    # Skip high-frequency status polling noise unless it failed or explicitly requested
+    if path == "/api/status" and status < 400 and req_headers.get("x-explicit-action") != "1":
+        return
+    # Skip internal Server Console hydration GETs so the trace highlights real Client/Mutation activity
+    client_role = req_headers.get("x-client-role", "").strip().lower()
+    if client_role == "server" and method == "GET" and status < 400:
+        return
+
+    actor_from_payload = str(payload.get("actor_device", "")).strip() if isinstance(payload, dict) else ""
+    device = actor_from_payload or (
+        "Server Console" if client_role == "server" else (SSE_BROKER.find_device_by_ip(client_ip) or f"Client ({client_ip})")
+    )
+    summary = _summarize_api_trace(method, path, payload, status, result)
+
+    with _TRACE_LOCK:
+        _TRACE_SEQ += 1
+        entry = {
+            "id": f"srv-trace-{_TRACE_SEQ}",
+            "timestamp": _local_timestamp(),
+            "method": method,
+            "path": path,
+            "action": f"{method} {path}",
+            "status_code": int(status),
+            "status": "ERROR" if int(status) >= 400 else "OK",
+            "latency_ms": max(1, int(round(latency_ms))),
+            "client_ip": client_ip,
+            "device": device,
+            "payload_summary": f"{summary} ({client_ip})",
+        }
+        _SERVER_TRACES.appendleft(entry)
+
+    SSE_BROKER.publish_to_role("server", "server_trace", entry)
 
 _RUNTIME_LOCK = threading.Lock()
 _VALID_FAULTS = {"NONE", "TIMEOUT", "NETWORK_DROP", "DB_ERROR", "CONFLICT_STALE_STOCK"}
@@ -492,15 +649,16 @@ def _stream_sse(
     q = query or {}
     hdrs = req_headers or {}
     role = q.get("role", "client").strip().lower() or "client"
+    peer_ip = _resolve_client_ip(hdrs, client_address)
     device_name = _infer_device_name(
         q.get("device", ""),
         hdrs.get("user-agent", ""),
-        client_address[0],
+        peer_ip,
     )
     sub_queue, client_id = SSE_BROKER.subscribe(
         client_id=q.get("client_id", ""),
         device_name=device_name,
-        ip_address=client_address[0],
+        ip_address=peer_ip,
         role=role,
         client_sock=client_sock,
     )
@@ -517,25 +675,23 @@ def _stream_sse(
         ).encode("ascii")
         client_sock.sendall(headers)
         net_info = _get_network_info()
-        client_sock.sendall(
-            _format_sse_event(
-                "connected",
-                {
-                    "ok": True,
-                    "request_id": request_id,
-                    "client_id": client_id,
-                    "device_name": device_name,
-                    "ip_address": client_address[0],
-                    "role": role,
-                    "lan_ip": net_info["lan_ip"],
-                    "wifi_ssid": net_info["wifi_ssid"],
-                    "runtime_control": _get_runtime_state(),
-                    "connected_clients": SSE_BROKER.get_connected_clients(),
-                    "timestamp": _utc_timestamp(),
-                    "message": "SSE stream connected",
-                },
-            )
-        )
+        connected_payload: dict[str, Any] = {
+            "ok": True,
+            "request_id": request_id,
+            "client_id": client_id,
+            "device_name": device_name,
+            "ip_address": peer_ip,
+            "role": role,
+            "lan_ip": net_info["lan_ip"],
+            "wifi_ssid": net_info["wifi_ssid"],
+            "runtime_control": _get_runtime_state(),
+            "connected_clients": SSE_BROKER.get_connected_clients(),
+            "timestamp": _utc_timestamp(),
+            "message": "SSE stream connected",
+        }
+        if role == "server":
+            connected_payload["recent_traces"] = _get_recent_traces(40)
+        client_sock.sendall(_format_sse_event("connected", connected_payload))
         if role != "server":
             SSE_BROKER.publish(
                 "clients_changed",
@@ -543,7 +699,7 @@ def _stream_sse(
                     "action": "client_connected",
                     "client_id": client_id,
                     "device_name": device_name,
-                    "ip_address": client_address[0],
+                    "ip_address": peer_ip,
                     "connected_clients": SSE_BROKER.get_connected_clients(),
                     "timestamp": _utc_timestamp(),
                 },
@@ -585,7 +741,7 @@ def _stream_sse(
                     "action": "client_disconnected",
                     "client_id": client_id,
                     "device_name": device_name,
-                    "ip_address": client_address[0],
+                    "ip_address": peer_ip,
                     "connected_clients": SSE_BROKER.get_connected_clients(),
                     "timestamp": _utc_timestamp(),
                 },
@@ -854,6 +1010,7 @@ def _dispatch(method: str, path: str, query: dict[str, str], payload: dict[str, 
                     "sse_subscribers": len(SSE_BROKER.get_connected_clients()),
                     "connected_clients": SSE_BROKER.get_connected_clients(),
                     "runtime_control": _get_runtime_state(),
+                    "recent_traces": _get_recent_traces(40),
                 }
             )
         return HTTPStatus.OK, status_data
@@ -1128,13 +1285,15 @@ def _handle_client(client_sock: socket.socket, client_address: tuple[str, int]) 
                 )
             LOGGER.info("%s %s %s -> static", client_address[0], method, path)
         else:
+            peer_ip = _resolve_client_ip(_headers, client_address)
+            payload: dict[str, Any] = {}
             if method == "OPTIONS":
                 status, result = HTTPStatus.NO_CONTENT, None
             elif method == "HEAD" and path == "/api/status":
                 status, result = HTTPStatus.OK, None
             else:
                 if path != "/api/status":
-                    SSE_BROKER.touch_by_ip(client_address[0])
+                    SSE_BROKER.touch_by_ip(peer_ip)
                 fault_hit = _maybe_inject_runtime_fault(method, path, _headers)
                 if fault_hit is not None:
                     status, result = fault_hit
@@ -1153,8 +1312,20 @@ def _handle_client(client_sock: socket.socket, client_address: tuple[str, int]) 
                 if isinstance(result, dict):
                     response_payload.update({k: v for k, v in result.items() if k != "error"})
 
+            elapsed_api_ms = (datetime.now(timezone.utc) - started_at).total_seconds() * 1000
+            _record_server_trace(
+                method=method,
+                path=path,
+                status=int(status),
+                latency_ms=elapsed_api_ms,
+                client_ip=peer_ip,
+                req_headers=_headers,
+                payload=payload,
+                result=response_payload,
+            )
+
             response = _json_response(int(status), response_payload)
-            LOGGER.info("%s %s %s -> %s", client_address[0], method, path, status)
+            LOGGER.info("%s %s %s -> %s (%.1fms)", peer_ip, method, path, status, elapsed_api_ms)
     except HttpRequestError as exc:
         response = _json_response(
             exc.status,

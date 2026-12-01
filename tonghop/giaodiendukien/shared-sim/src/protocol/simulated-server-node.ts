@@ -470,6 +470,15 @@ export class SimulatedServerNode {
             lan_ip?: string;
             wifi_ssid?: string;
             runtime_control?: PythonRuntimeControlPayload;
+            recent_traces?: Array<{
+              id?: string;
+              timestamp?: string;
+              action?: string;
+              status?: string;
+              latency_ms?: number;
+              device?: string;
+              payload_summary?: string;
+            }>;
           };
           if (Array.isArray(parsed.connected_clients)) {
             this.applyLiveClientsList(parsed.connected_clients);
@@ -482,6 +491,56 @@ export class SimulatedServerNode {
           }
           if (parsed.runtime_control) {
             this.applyLiveRuntimeControl(parsed.runtime_control, false);
+          }
+          if (Array.isArray(parsed.recent_traces) && parsed.recent_traces.length > 0) {
+            const existingIds = new Set(this.packetLogs.map((p) => p.id));
+            const incoming = parsed.recent_traces
+              .filter((t) => t.id && !existingIds.has(t.id))
+              .map((t) => ({
+                id: String(t.id),
+                timestamp: String(t.timestamp || this.nowFormatted()),
+                direction: 'CLIENT->SERVER' as const,
+                device: String(t.device || 'Client'),
+                action: String(t.action || 'HTTP'),
+                status: (t.status === 'ERROR' ? 'ERROR' : 'OK') as 'OK' | 'ERROR',
+                latency_ms: Number(t.latency_ms ?? 1),
+                payload_summary: String(t.payload_summary || ''),
+              }));
+            if (incoming.length > 0) {
+              this.packetLogs = [...incoming, ...this.packetLogs].slice(0, 80);
+            }
+          }
+          this.notifyStatusSubscribers();
+        } catch {
+          // ignore
+        }
+      });
+
+      es.addEventListener('server_trace', (evt: MessageEvent) => {
+        try {
+          const t = JSON.parse(String(evt.data || '{}')) as {
+            id?: string;
+            timestamp?: string;
+            action?: string;
+            status?: string;
+            latency_ms?: number;
+            device?: string;
+            payload_summary?: string;
+          };
+          const traceId = String(t.id || `srv-trace-${Date.now()}`);
+          if (this.packetLogs.some((p) => p.id === traceId)) return;
+          this.packetLogs.unshift({
+            id: traceId,
+            timestamp: String(t.timestamp || this.nowFormatted()),
+            direction: 'CLIENT->SERVER',
+            device: String(t.device || 'Client'),
+            action: String(t.action || 'HTTP'),
+            status: t.status === 'ERROR' ? 'ERROR' : 'OK',
+            latency_ms: Number(t.latency_ms ?? 1),
+            payload_summary: String(t.payload_summary || ''),
+          });
+          if (this.packetLogs.length > 80) {
+            this.packetLogs.length = 80;
           }
           this.notifyStatusSubscribers();
         } catch {
