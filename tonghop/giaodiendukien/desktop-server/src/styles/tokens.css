@@ -407,9 +407,9 @@ button {
 }
 
 /* Fixed width modifiers prevent layout shift when swapping text <-> spinner */
-.btn-fixed-sm { width: var(--btn-w-sm); flex-shrink: 0; }
-.btn-fixed-md { width: var(--btn-w-md); flex-shrink: 0; }
-.btn-fixed-lg { width: var(--btn-w-lg); flex-shrink: 0; }
+.btn-fixed-sm { min-width: var(--btn-w-sm); flex-shrink: 0; }
+.btn-fixed-md { min-width: var(--btn-w-md); flex-shrink: 0; }
+.btn-fixed-lg { min-width: var(--btn-w-lg); flex-shrink: 0; }
 
 .btn:disabled,
 .btn[aria-disabled="true"] {
