@@ -294,11 +294,23 @@ export function App() {
             onKickClient={(clientId) => {
               const target = ctrl.status.connected_clients.find((c) => c.client_id === clientId);
               const deviceLabel = target?.device_name || clientId;
+              const upper = deviceLabel.toUpperCase();
+              const platformLabel =
+                upper.includes('.EXE') || upper.includes('PC APP')
+                  ? 'App Máy tính (.EXE)'
+                  : upper.includes('APK') ||
+                      upper.includes('MOBILE') ||
+                      upper.includes('ANDROID') ||
+                      upper.includes('IPHONE') ||
+                      upper.includes('IPAD') ||
+                      clientId.startsWith('mob-')
+                    ? 'Mobile Client (APK)'
+                    : 'Web Client';
               ctrl.node.disconnectClient(clientId);
               ctrl.pushToast(
                 'warning',
-                `Đã ngắt kết nối "${deviceLabel}"`,
-                target?.ip_address ? `IP: ${target.ip_address} · Mã phiên: ${clientId}` : `Mã phiên: ${clientId}`,
+                `Đã ngắt kết nối ${platformLabel}`,
+                `${deviceLabel}${target?.ip_address ? ` · IP: ${target.ip_address}` : ''} · ${clientId}`,
               );
             }}
             onSimulatePing={() => {

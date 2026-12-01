@@ -371,11 +371,29 @@ export function DashboardServerScreen({
                     </tr>
                   </thead>
                   <tbody>
-                    {status.connected_clients.map((client) => (
+                    {status.connected_clients.map((client) => {
+                      const upperName = (client.device_name || '').toUpperCase();
+                      const platformBadge =
+                        upperName.includes('.EXE') || upperName.includes('PC APP')
+                          ? { text: 'App Máy tính', cls: 'badge-info' }
+                          : upperName.includes('APK') ||
+                              upperName.includes('MOBILE') ||
+                              upperName.includes('ANDROID') ||
+                              upperName.includes('IPHONE') ||
+                              upperName.includes('IPAD') ||
+                              client.client_id.startsWith('mob-')
+                            ? { text: 'Mobile', cls: 'badge-urgent' }
+                            : { text: 'Web Client', cls: 'badge-fresh' };
+                      return (
                       <tr key={client.client_id}>
                         <td>
                           <strong>{client.device_name}</strong>
-                          <div className="t-micro mono-num">{client.client_id}</div>
+                          <div className="t-micro mono-num" style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                            <span className={`badge ${platformBadge.cls}`} style={{ fontSize: 10, padding: '1px 6px' }}>
+                              {platformBadge.text}
+                            </span>
+                            <span>{client.client_id}</span>
+                          </div>
                         </td>
                         <td className="mono-num">{client.ip_address}</td>
                         <td className="mono-num">
@@ -409,7 +427,8 @@ export function DashboardServerScreen({
                           )}
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

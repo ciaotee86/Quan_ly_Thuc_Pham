@@ -624,11 +624,16 @@ def _serve_static(path: str) -> tuple[int, bytes, str]:
 def _static_response(status: int, body: bytes, content_type: str) -> bytes:
     """Build one complete HTTP/1.1 response for a static frontend asset."""
     reason = HTTPStatus(status).phrase if status in HTTPStatus._value2member_map_ else "Unknown"
+    cache_header = (
+        "no-store, no-cache, must-revalidate, max-age=0"
+        if content_type.startswith("text/html")
+        else "no-cache"
+    )
     response_headers = {
         "Content-Type": content_type,
         "Content-Length": str(len(body)),
         "Connection": "close",
-        "Cache-Control": "no-cache",
+        "Cache-Control": cache_header,
         "X-Content-Type-Options": "nosniff",
     }
     if content_type == "application/vnd.android.package-archive":
