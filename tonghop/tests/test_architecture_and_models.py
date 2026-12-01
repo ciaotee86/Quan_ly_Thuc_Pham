@@ -607,7 +607,8 @@ class TestTcpServerDispatch(IsolatedDbTestCase):
             "/api/food/add",
             {},
             {
-                "food_id": 1,
+                "food_name": "Sản phẩm kiểm thử API",
+                "category_id": 1,
                 "location_id": 9,
                 "unit_id": 4,
                 "quantity": 2.0,
@@ -620,6 +621,29 @@ class TestTcpServerDispatch(IsolatedDbTestCase):
         self.assertTrue(body["ok"])
         self.assertEqual(body["item_id"], 26)
 
+        # Adding the same product again at the same location/unit merges into item_id 26
+        dup_status, dup_body = tcp_server._dispatch(
+            "POST",
+            "/api/food/add",
+            {},
+            {
+                "food_name": "sản phẩm kiểm thử api",
+                "category_id": 1,
+                "location_id": 9,
+                "unit_id": 4,
+                "quantity": 3.0,
+                "expiration_date": "2026-12-10",
+                "min_threshold": 1.0,
+                "notes": "API merge test",
+            },
+        )
+        self.assertEqual(dup_status, 201)
+        self.assertTrue(dup_body["ok"])
+        self.assertTrue(dup_body["merged"])
+        self.assertEqual(dup_body["item_id"], 26)
+        self.assertEqual(dup_body["quantity"], 5.0)
+        self.assertEqual(dup_body["expiration_date"], "2026-12-01")
+
         status, body = tcp_server._dispatch(
             "POST",
             "/api/food/use",
@@ -628,7 +652,7 @@ class TestTcpServerDispatch(IsolatedDbTestCase):
         )
         self.assertEqual(status, 200)
         self.assertTrue(body["ok"])
-        self.assertEqual(body["remaining_quantity"], 1.5)
+        self.assertEqual(body["remaining_quantity"], 4.5)
 
         # Wrong HTTP method -> 405
         status, body = tcp_server._dispatch("POST", "/api/fefo", {}, {})
