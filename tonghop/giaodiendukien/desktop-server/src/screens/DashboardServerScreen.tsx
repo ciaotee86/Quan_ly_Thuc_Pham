@@ -92,6 +92,7 @@ export function DashboardServerScreen({
     stats?.start_date ?? status.effective_date,
   );
   const [customEnd, setCustomEnd] = useState(status.effective_date);
+  const [traceFilter, setTraceFilter] = useState<'all' | 'db' | 'network'>('all');
   const prevEffectiveDateRef = useRef(status.effective_date);
 
   useEffect(() => {
@@ -111,6 +112,63 @@ export function DashboardServerScreen({
   const activeClients = status.connected_clients.filter((c) => c.status === 'Connected');
   const urgentFefoTop = (fefo?.items ?? []).slice(0, 5);
   const lotsById = new Map(allLots.map((l) => [l.item_id, l]));
+
+  const classifyPacket = (pkt: ServerStatusSnapshot['packet_logs'][number]): {
+    kind: 'db' | 'sse' | 'conn' | 'err' | 'read';
+    badgeLabel: string;
+    badgeClass: string;
+    rowClass: string;
+  } => {
+    const act = pkt.action || '';
+    if (pkt.status === 'ERROR' || act.startsWith('FAULT:') || act === 'CLIENT_KICKED') {
+      return { kind: 'err', badgeLabel: 'LỖI', badgeClass: 'is-err', rowClass: 'packet-line-err' };
+    }
+    const isDbWrite =
+      act.startsWith('POST /api/food/') ||
+      act.startsWith('POST /api/catalogs/') ||
+      act.startsWith('POST /api/recipes/') ||
+      act === 'POST /api/simulation/date' ||
+      act === 'POST /api/system/config' ||
+      act === 'POST /api/system/reset' ||
+      act === 'POST /api/system/snapshot' ||
+      act === 'CREATE_FOOD_ITEM' ||
+      act === 'UPDATE_FOOD_ITEM' ||
+      act === 'USE_FOOD' ||
+      act === 'RESTOCK_FOOD' ||
+      act === 'ADJUST_FOOD' ||
+      act === 'MOVE_LOCATION' ||
+      act === 'CANCEL_FOOD_ITEM' ||
+      act === 'COOK_RECIPE' ||
+      act === 'SHIFT_SIMULATED_DATE' ||
+      act === 'UPDATE_SYSTEM_CONFIG' ||
+      act.startsWith('SAVE_') ||
+      act.startsWith('DELETE_');
+    if (isDbWrite) {
+      return { kind: 'db', badgeLabel: 'GHI CSDL', badgeClass: 'is-db', rowClass: 'packet-line-db' };
+    }
+    if (pkt.status === 'PUSH' || act.startsWith('SSE:')) {
+      return { kind: 'sse', badgeLabel: 'SSE PUSH', badgeClass: 'is-push', rowClass: 'packet-line-sse' };
+    }
+    if (
+      act === 'CLIENT_CONNECTED' ||
+      act === 'CLIENT_DISCONNECTED' ||
+      act === 'PYTHON_BRIDGE_CONNECTED' ||
+      act === 'NETWORK_CHANGED' ||
+      act === 'PING_HANDSHAKE' ||
+      act === 'POST /api/system/disconnect-client'
+    ) {
+      return { kind: 'conn', badgeLabel: 'KẾT NỐI', badgeClass: 'is-conn', rowClass: 'packet-line-conn' };
+    }
+    return { kind: 'read', badgeLabel: 'TRUY VẤN', badgeClass: 'is-ok', rowClass: '' };
+  };
+
+  const dbWriteCount = status.packet_logs.filter((p) => classifyPacket(p).kind === 'db').length;
+  const filteredPacketLogs = status.packet_logs.filter((pkt) => {
+    const info = classifyPacket(pkt);
+    if (traceFilter === 'db') return info.kind === 'db';
+    if (traceFilter === 'network') return info.kind === 'conn' || info.kind === 'sse' || info.kind === 'err';
+    return true;
+  });
 
   if (isServerConsole) {
     return (
@@ -363,9 +421,9 @@ export function DashboardServerScreen({
               <div>
                 <div className="inline-icon-text">
                   <Terminal size={15} className="text-accent" />
-                  <h2 className="t-card-title">Nhật ký Xử lý Server &amp; Packet Trace ({status.packet_logs.length})</h2>
+                  <h2 className="t-card-title">Nhật ký Xử lý Server &amp; Packet Trace ({filteredPacketLogs.length})</h2>
                 </div>
-                <p className="t-meta">Theo dõi thời gian thực mọi yêu cầu HTTP/TCP, thời gian xử lý (ms) &amp; thao tác CSDL</p>
+                <p className="t-meta">Phân tách rõ gói tin Client gửi lên Server ghi CSDL (GHI CSDL), phát sóng SSE &amp; kết nối mạng</p>
               </div>
               <button
                 type="button"
@@ -378,36 +436,59 @@ export function DashboardServerScreen({
               </button>
             </div>
 
-            <div className="packet-console" style={{ minHeight: 260 }} data-testid="dsk-packet-log-list">
-              {status.packet_logs.length === 0 ? (
-                <div className="packet-empty mono-num">-- Chưa có gói tin nào được ghi nhận --</div>
+            <div className="trace-filter-bar" role="tablist" aria-label="Bộ lọc nhật ký gói tin">
+              <button
+                type="button"
+                className={`btn btn-sm ${traceFilter === 'all' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => setTraceFilter('all')}
+              >
+                Tất cả ({status.packet_logs.length})
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${traceFilter === 'db' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => setTraceFilter('db')}
+                data-testid="dsk-trace-filter-db"
+              >
+                Thao tác CSDL ({dbWriteCount})
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${traceFilter === 'network' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => setTraceFilter('network')}
+              >
+                Kết nối &amp; SSE
+              </button>
+            </div>
+
+            <div className="packet-console" style={{ minHeight: 260, maxHeight: 340 }} data-testid="dsk-packet-log-list">
+              {filteredPacketLogs.length === 0 ? (
+                <div className="packet-empty mono-num">
+                  {traceFilter === 'db'
+                    ? '-- Chưa có thao tác ghi CSDL nào từ Client. Hãy thử thêm/xuất thực phẩm ở App PC, Web hoặc APK! --'
+                    : '-- Chưa có gói tin nào được ghi nhận --'}
+                </div>
               ) : (
-                status.packet_logs.slice(0, 60).map((pkt) => (
-                  <div
-                    key={pkt.id}
-                    className="packet-line mono-num"
-                    style={{
-                      display: 'flex',
-                      flexWrap: 'wrap',
-                      alignItems: 'baseline',
-                      gap: '6px',
-                      padding: '4px 0',
-                      borderBottom: '1px solid rgba(148, 163, 184, 0.14)',
-                    }}
-                  >
-                    <span className="pkt-time">{pkt.timestamp.slice(11)}</span>
-                    <span
-                      className={`pkt-status ${pkt.status === 'ERROR' ? 'is-err' : pkt.status === 'PUSH' ? 'is-push' : 'is-ok'}`}
+                filteredPacketLogs.slice(0, 60).map((pkt) => {
+                  const meta = classifyPacket(pkt);
+                  return (
+                    <div
+                      key={pkt.id}
+                      className={`packet-line mono-num ${meta.rowClass}`}
                     >
-                      {pkt.status}
-                    </span>
-                    <span className="pkt-action">{pkt.action}</span>
-                    <span className="pkt-latency">{pkt.latency_ms}ms</span>
-                    <span className="pkt-summary" style={{ wordBreak: 'break-word' }}>
-                      [{pkt.device}] {pkt.payload_summary}
-                    </span>
-                  </div>
-                ))
+                      <span className="pkt-time">{pkt.timestamp.slice(11)}</span>
+                      <span className={`pkt-status ${meta.badgeClass}`}>
+                        {meta.badgeLabel}
+                      </span>
+                      <span className="pkt-action">{pkt.action}</span>
+                      <span className="pkt-latency">{pkt.latency_ms}ms</span>
+                      <span className="pkt-device">[{pkt.device}]</span>
+                      <span className="pkt-summary" style={{ wordBreak: 'break-word' }}>
+                        {pkt.payload_summary}
+                      </span>
+                    </div>
+                  );
+                })
               )}
             </div>
 

@@ -550,7 +550,21 @@ export class SimulatedServerNode {
         role = 'server';
         deviceLabel = 'Server Console';
       }
-      const cid = `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
+      let cid = `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
+      try {
+        if (typeof window !== 'undefined') {
+          const storage = isMobilePath ? window.localStorage : window.sessionStorage;
+          const key = `fefo_sse_cid_${prefix}_v1`;
+          const saved = storage?.getItem(key)?.trim();
+          if (saved && saved.startsWith(`${prefix}-`)) {
+            cid = saved;
+          } else {
+            storage?.setItem(key, cid);
+          }
+        }
+      } catch {
+        // Ignore storage errors in restricted WebViews
+      }
       this.activeSseClientId = cid;
       setActivePythonClientId(cid);
       const sseUrl = `${getPythonApiBase()}/api/events?client_id=${encodeURIComponent(cid)}&device=${encodeURIComponent(deviceLabel)}&role=${role}`;
@@ -1526,14 +1540,23 @@ export class SimulatedServerNode {
       return this.failResponse(result.error, requestId, elapsed);
     }
 
-    this.appendPacketLog({
-      direction,
-      device: caller.device_name,
-      action,
-      status: 'OK',
-      latency_ms: elapsed,
-      payload_summary: result.summary,
-    });
+    // In live Python mode, skip logging internal Server Console read refreshes so real Client->Server->DB traffic stands out
+    const isInternalServerConsoleRead =
+      this.pythonLiveEnabled &&
+      caller.client_id === 'server-console' &&
+      !result.mutated &&
+      action !== 'PING_HANDSHAKE';
+
+    if (!isInternalServerConsoleRead) {
+      this.appendPacketLog({
+        direction,
+        device: caller.device_name,
+        action,
+        status: 'OK',
+        latency_ms: elapsed,
+        payload_summary: result.summary,
+      });
+    }
 
     if (result.mutated) {
       this.persistState();
