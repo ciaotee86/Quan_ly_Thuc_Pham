@@ -22,7 +22,7 @@
         android:progressTint="@color/brand_teal"
         android:visibility="gone" />
 
-    <!-- Native LAN Server Setup & Auto-Discovery Overlay -->
+    <!-- Native Family Member & Server Connection Overlay -->
     <ScrollView
         android:id="@+id/setupOverlay"
         android:layout_width="match_parent"
@@ -36,50 +36,50 @@
             android:layout_height="wrap_content"
             android:gravity="center_horizontal"
             android:orientation="vertical"
-            android:padding="20dp">
+            android:padding="18dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
+                android:layout_marginTop="8dp"
                 android:background="@color/brand_teal"
                 android:orientation="vertical"
-                android:padding="20dp">
+                android:padding="18dp">
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="QUẢN LÝ THỰC PHẨM FEFO"
+                    android:text="QUẢN LÝ THỰC PHẨM GIA ĐÌNH · FEFO"
                     android:textColor="#CCFBF1"
-                    android:textSize="12sp"
+                    android:textSize="11sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="Kết nối Máy chủ TCP LAN"
+                    android:text="Ứng dụng Mobile Gia đình (APK)"
                     android:textColor="#FFFFFF"
-                    android:textSize="21sp"
+                    android:textSize="20sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:text="Ứng dụng Mobile APK đồng bộ thời gian thực (HTTP + SSE) với Python TCP Server trên máy tính."
+                    android:layout_marginTop="4dp"
+                    android:text="Mặc định kết nối thẳng Cloud Gia đình (4G/5G/Wi-Fi). Có thể chuyển sang LAN tại nhà bất cứ lúc nào."
                     android:textColor="#E2F8F5"
-                    android:textSize="13sp" />
+                    android:textSize="12sp" />
             </LinearLayout>
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
+                android:layout_marginTop="14dp"
                 android:background="@color/surface_card"
                 android:elevation="2dp"
                 android:orientation="vertical"
-                android:padding="18dp">
+                android:padding="16dp">
 
                 <TextView
                     android:id="@+id/statusBanner"
@@ -87,27 +87,73 @@
                     android:layout_height="wrap_content"
                     android:background="@color/brand_teal_light"
                     android:padding="10dp"
-                    android:text="Đang kiểm tra kết nối tới Server..."
+                    android:text="Đang kết nối tới Cloud Gia đình..."
                     android:textColor="@color/brand_teal_dark"
                     android:textSize="13sp" />
 
-                <Button
-                    android:id="@+id/btnScanLan"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp"
+                <!-- Family Member Name -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
                     android:layout_marginTop="14dp"
-                    android:backgroundTint="#0D9488"
-                    android:text="Tự động tìm Server trong mạng Wi-Fi"
-                    android:textAllCaps="false"
-                    android:textColor="#FFFFFF"
-                    android:textSize="14sp"
+                    android:text="Tên thành viên gia đình (hiện trên Nhật ký Audit)"
+                    android:textColor="@color/text_primary"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
+
+                <EditText
+                    android:id="@+id/inputMemberName"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="5dp"
+                    android:hint="Ví dụ: Mẹ, Bố, Quang, Chị Hai..."
+                    android:imeOptions="actionNext"
+                    android:inputType="textPersonName"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:singleLine="true"
+                    android:textColor="@color/text_primary"
+                    android:textSize="14sp" />
+
+                <!-- Quick 1-tap mode switchers -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btnUseCloud"
+                        android:layout_width="0dp"
+                        android:layout_height="46dp"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:backgroundTint="#0F766E"
+                        android:text="Cloud Gia đình"
+                        android:textAllCaps="false"
+                        android:textColor="#FFFFFF"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/btnScanLan"
+                        android:layout_width="0dp"
+                        android:layout_height="46dp"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:backgroundTint="#0D9488"
+                        android:text="Tìm LAN Wi-Fi"
+                        android:textAllCaps="false"
+                        android:textColor="#FFFFFF"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
-                    android:text="IP máy chủ LAN hoặc link Render.com (https://...)"
+                    android:layout_marginTop="14dp"
+                    android:text="Địa chỉ Server (Cloud HTTPS hoặc IP LAN)"
                     android:textColor="@color/text_primary"
                     android:textSize="13sp"
                     android:textStyle="bold" />
@@ -115,22 +161,22 @@
                 <EditText
                     android:id="@+id/inputHost"
                     android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:layout_marginTop="6dp"
-                    android:hint="192.168.1.16 hoặc https://xxx.onrender.com"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="5dp"
+                    android:hint="https://fefo-quan-ly-thuc-pham.onrender.com"
                     android:imeOptions="actionNext"
                     android:inputType="textUri"
                     android:paddingStart="12dp"
                     android:paddingEnd="12dp"
                     android:singleLine="true"
                     android:textColor="@color/text_primary"
-                    android:textSize="15sp" />
+                    android:textSize="14sp" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:text="Cổng TCP (Port)"
+                    android:layout_marginTop="10dp"
+                    android:text="Cổng (443 cho Cloud HTTPS, 8080 cho LAN)"
                     android:textColor="@color/text_primary"
                     android:textSize="13sp"
                     android:textStyle="bold" />
@@ -138,25 +184,25 @@
                 <EditText
                     android:id="@+id/inputPort"
                     android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:layout_marginTop="6dp"
-                    android:hint="8080"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="5dp"
+                    android:hint="443"
                     android:imeOptions="actionDone"
                     android:inputType="number"
                     android:paddingStart="12dp"
                     android:paddingEnd="12dp"
                     android:singleLine="true"
-                    android:text="8080"
+                    android:text="443"
                     android:textColor="@color/text_primary"
-                    android:textSize="15sp" />
+                    android:textSize="14sp" />
 
                 <Button
                     android:id="@+id/btnConnect"
                     android:layout_width="match_parent"
                     android:layout_height="50dp"
-                    android:layout_marginTop="16dp"
+                    android:layout_marginTop="14dp"
                     android:backgroundTint="@color/brand_teal"
-                    android:text="Kết nối &amp; Mở Ứng dụng"
+                    android:text="Kết nối &amp; Mở Tủ lạnh Gia đình"
                     android:textAllCaps="false"
                     android:textColor="#FFFFFF"
                     android:textSize="15sp"
@@ -177,10 +223,10 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
+                android:layout_marginTop="12dp"
                 android:lineSpacingExtra="3dp"
-                android:padding="8dp"
-                android:text="Mẹo kết nối nhanh:\n• Điện thoại và máy tính cần dùng chung 1 mạng Wi-Fi (hoặc Hotspot).\n• Trên máy tính chạy 0_MO_DEMO_BAO_CAO.bat (cổng 8080).\n• Nếu máy tính chặn mạng LAN, chạy 1 lần file MO_FIREWALL_LAN_8080.bat (Run as Administrator)."
+                android:padding="6dp"
+                android:text="Mẹo cho gia đình:\n• Chọn Cloud Gia đình để dùng mọi nơi qua 4G/5G hoặc Wi-Fi (không cần mở máy tính ở nhà).\n• Nhấn nút Back trên điện thoại bất cứ lúc nào để đổi Tên thành viên, đổi Cloud/LAN, hoặc kiểm tra thông báo nhắc hạn FEFO."
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
         </LinearLayout>

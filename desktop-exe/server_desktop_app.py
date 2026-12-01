@@ -19,6 +19,7 @@ import webview
 import webview.menu as wm
 
 PORT = 8080
+CLOUD_SERVER_CONSOLE_URL = "https://fefo-quan-ly-thuc-pham.onrender.com/server"
 
 
 def _resolve_runtime_paths() -> tuple[Path, Path, Path, Path, Path | None]:
@@ -132,7 +133,10 @@ def main() -> None:
                 min_size=(960, 640),
             )
 
-    def reload_console() -> None:
+    def open_cloud_console() -> None:
+        window.load_url(CLOUD_SERVER_CONSOLE_URL)
+
+    def open_local_console() -> None:
         window.load_url(f"http://127.0.0.1:{PORT}/server")
 
     def quit_server() -> None:
@@ -142,9 +146,10 @@ def main() -> None:
         wm.Menu(
             "Hệ thống",
             [
-                wm.MenuAction("Mở ứng dụng Desktop Client", open_desktop_client),
-                wm.MenuAction("Tải lại Server Console", reload_console),
+                wm.MenuAction("Quản trị Cloud Server (Render.com + Turso)", open_cloud_console),
+                wm.MenuAction("Quản trị Server Cục bộ (Local LAN :8080)", open_local_console),
                 wm.MenuSeparator(),
+                wm.MenuAction("Mở ứng dụng Desktop Client (FEFO-Client.exe)", open_desktop_client),
                 wm.MenuAction("Tắt Server & Thoát", quit_server),
             ],
         ),
