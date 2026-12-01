@@ -665,11 +665,11 @@ class FoodInventoryModel:
                 resolved_food_id = int(food_row["food_id"])
                 resolved_food_name = str(food_row["food_name"])
             else:
-                clean_name = str(food_name or "").strip()
+                clean_name = " ".join(str(food_name or "").split())
                 if not clean_name:
                     raise ValueError("Cần cung cấp food_id hoặc food_name để nhập thực phẩm")
                 cursor.execute(
-                    "SELECT food_id, food_name FROM foods WHERE LOWER(food_name) = LOWER(?) LIMIT 1;",
+                    "SELECT food_id, food_name FROM foods WHERE LOWER(TRIM(food_name)) = LOWER(?) LIMIT 1;",
                     (clean_name,),
                 )
                 existing_food = cursor.fetchone()
@@ -710,6 +710,68 @@ class FoodInventoryModel:
 
             cursor.execute(
                 """
+                SELECT item_id, current_quantity, min_threshold, import_date, expiration_date, notes
+                FROM food_items
+                WHERE food_id = ? AND location_id = ? AND unit_id = ? AND status = 'ACTIVE'
+                ORDER BY expiration_date ASC, item_id ASC
+                LIMIT 1;
+                """,
+                (resolved_food_id, int(location_id), int(unit_id)),
+            )
+            existing_lot = cursor.fetchone()
+
+            if existing_lot:
+                target_item_id = int(existing_lot["item_id"])
+                merged_qty = round(float(existing_lot["current_quantity"]) + qty, 4)
+                merged_min = max(float(existing_lot["min_threshold"]), min_th)
+                existing_exp = str(existing_lot["expiration_date"])[:10]
+                merged_exp = min(existing_exp, exp_formatted) if existing_exp else exp_formatted
+                existing_notes = str(existing_lot["notes"] or "").strip()
+                incoming_notes = str(notes or "").strip()
+                if incoming_notes and incoming_notes not in existing_notes:
+                    merged_notes = f"{existing_notes}; {incoming_notes}" if existing_notes else incoming_notes
+                else:
+                    merged_notes = existing_notes
+                final_import_date = str(existing_lot["import_date"] or imp_formatted)[:10]
+
+                cursor.execute(
+                    """
+                    UPDATE food_items
+                    SET current_quantity = ?,
+                        min_threshold = ?,
+                        expiration_date = ?,
+                        notes = ?
+                    WHERE item_id = ?;
+                    """,
+                    (merged_qty, merged_min, merged_exp, merged_notes, target_item_id),
+                )
+                cursor.execute(
+                    """
+                    INSERT INTO inventory_transactions (
+                        item_id, action_type, change_quantity, remaining_quantity, reason, transaction_time
+                    ) VALUES (?, 'IMPORT', ?, ?, ?, DATETIME('now', 'localtime'));
+                    """,
+                    (target_item_id, qty, merged_qty, f"Nhập gộp sản phẩm trùng: {incoming_notes or 'Nhập thêm hàng'}"),
+                )
+                tx_id = int(cursor.lastrowid)
+                return {
+                    "ok": True,
+                    "success": True,
+                    "merged": True,
+                    "item_id": target_item_id,
+                    "food_id": resolved_food_id,
+                    "transaction_id": tx_id,
+                    "food_name": resolved_food_name,
+                    "quantity": merged_qty,
+                    "added_quantity": qty,
+                    "import_date": final_import_date,
+                    "expiration_date": merged_exp,
+                    "status": "ACTIVE",
+                    "message": f"Đã gộp thêm {qty} vào '{resolved_food_name}' (tổng: {merged_qty}).",
+                }
+
+            cursor.execute(
+                """
                 INSERT INTO food_items (
                     food_id, location_id, unit_id, current_quantity, min_threshold,
                     import_date, expiration_date, status, notes
@@ -732,6 +794,7 @@ class FoodInventoryModel:
         return {
             "ok": True,
             "success": True,
+            "merged": False,
             "item_id": new_item_id,
             "food_id": resolved_food_id,
             "transaction_id": tx_id,
