@@ -254,7 +254,7 @@ export function CatalogFormModal({
       >
         <div className="modal-header">
           <div>
-            <span className="t-micro">DSK-M05 · QUẢN TRỊ DANH MỤC NỀN TẢNG</span>
+            <span className="t-micro">QUẢN TRỊ DANH MỤC</span>
             <h2 id="dsk-m05-title" className="t-panel-title">
               {titleMap[modalState.entity]}
             </h2>

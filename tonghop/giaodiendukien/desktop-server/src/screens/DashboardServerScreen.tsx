@@ -516,7 +516,7 @@ export function DashboardServerScreen({
                 className="t-micro"
                 style={{ cursor: 'pointer', userSelect: 'none', color: 'var(--text-secondary)', fontWeight: 600 }}
               >
-                Công cụ Kiểm thử Mạng & Tiêm lỗi (mở khi cần demo xử lý sự cố)
+                Công cụ Kiểm thử Mạng &amp; Tiêm lỗi
               </summary>
               <div className="monitor-sim-bar" style={{ marginTop: 8 }}>
                 <div className="sim-control-inline">

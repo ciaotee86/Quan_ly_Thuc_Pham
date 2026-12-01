@@ -29,52 +29,12 @@ interface ConnectServerScreenProps {
   onBackToApp: () => void;
 }
 
-interface QrPresetOption {
-  id: string;
-  label: string;
-  note: string;
-  ip: string;
-  port: number;
-  pin: string;
-  badgeClass: string;
-}
-
-const QR_SCAN_PRESETS: QrPresetOption[] = [
-  {
-    id: 'qr-valid',
-    label: 'QR Desktop Server DSK-07 (Chuẩn)',
-    note: '192.168.1.10:8080 · PIN 4829',
-    ip: '192.168.1.10',
-    port: 8080,
-    pin: '4829',
-    badgeClass: 'badge-fresh',
-  },
-  {
-    id: 'qr-wrong-pin',
-    label: 'QR Sai mã ghép nối (Kiểm thử PIN)',
-    note: '192.168.1.10:8080 · PIN 0000',
-    ip: '192.168.1.10',
-    port: 8080,
-    pin: '0000',
-    badgeClass: 'badge-urgent',
-  },
-  {
-    id: 'qr-wrong-ip',
-    label: 'QR Sai địa chỉ IP LAN (Kiểm thử không tới máy chủ)',
-    note: '192.168.1.99:8080 · PIN 4829',
-    ip: '192.168.1.99',
-    port: 8080,
-    pin: '4829',
-    badgeClass: 'badge-expired',
-  },
-];
-
 function classifyConnectionError(err: ProtocolError): { title: string; hint: string } {
   switch (err.code) {
     case 'INVALID_PAIRING_PIN':
       return {
         title: 'Sai mã ghép nối (PIN)',
-        hint: 'Kiểm tra lại mã ghép nối 4 chữ số trên màn hình Desktop Server (DSK-07).',
+        hint: 'Kiểm tra lại mã ghép nối 4 chữ số trên màn hình Quản trị Máy chủ.',
       };
     case 'TIMEOUT':
       return {
@@ -192,17 +152,6 @@ export function ConnectServerScreen({
       return;
     }
     void runConnect(ip.trim(), numericPort, pin.trim());
-  };
-
-  const handleApplyQrPreset = (preset: QrPresetOption, autoSubmit: boolean) => {
-    setIp(preset.ip);
-    setPort(String(preset.port));
-    setPin(preset.pin);
-    setQrModalOpen(false);
-    setConnError(null);
-    if (autoSubmit) {
-      void runConnect(preset.ip, preset.port, preset.pin);
-    }
   };
 
   const handleParseRawQr = () => {
@@ -417,7 +366,7 @@ export function ConnectServerScreen({
           onClick={() => setQrModalOpen(true)}
         >
           <QrCode size={18} aria-hidden="true" />
-          <span>Quét mã QR từ Desktop Server (DSK-07)</span>
+          <span>Nhập chuỗi QR kết nối máy chủ</span>
         </button>
       </form>
 
@@ -482,7 +431,7 @@ export function ConnectServerScreen({
         )}
       </div>
 
-      {/* QR Simulator Modal */}
+      {/* QR Paste Modal */}
       {qrModalOpen && (
         <>
           <div className="mob-sheet-backdrop" onClick={() => setQrModalOpen(false)} />
@@ -490,15 +439,15 @@ export function ConnectServerScreen({
             className="bottom-sheet"
             role="dialog"
             aria-modal="true"
-            aria-label="Mô phỏng quét mã QR kết nối từ Desktop Server"
+            aria-label="Nhập mã QR kết nối máy chủ"
             data-testid="mob-qr-simulator-modal"
           >
             <div className="mob-sheet-handle" />
             <div className="mob-sheet-header">
               <div>
-                <h2 className="t-screen-title">Quét mã QR ghép nối</h2>
+                <h2 className="t-screen-title">Kết nối bằng chuỗi QR</h2>
                 <p className="t-meta" style={{ margin: '2px 0 0' }}>
-                  Chọn mã QR mô phỏng từ Desktop Server (DSK-07) hoặc dán chuỗi QR
+                  Dán chuỗi QR JSON được chia sẻ từ Quản trị Máy chủ
                 </p>
               </div>
               <button
@@ -512,34 +461,9 @@ export function ConnectServerScreen({
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' }}>
-              {QR_SCAN_PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  className="pantry-card"
-                  data-testid={`mob-qr-preset-${preset.id}`}
-                  style={{
-                    textAlign: 'left',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 'var(--sp-2)',
-                  }}
-                  onClick={() => handleApplyQrPreset(preset, true)}
-                >
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: 'var(--text-sm)' }}>
-                      {preset.label}
-                    </div>
-                    <div className="t-micro mono-num">{preset.note}</div>
-                  </div>
-                  <span className={`badge ${preset.badgeClass}`}>Quét</span>
-                </button>
-              ))}
-
-              <div className="mob-field" style={{ marginTop: 6 }}>
+              <div className="mob-field" style={{ marginTop: 4 }}>
                 <label htmlFor="mob-qr-raw-json" className="mob-field-label">
-                  Hoặc dán chuỗi QR JSON
+                  Chuỗi QR JSON
                 </label>
                 <textarea
                   id="mob-qr-raw-json"
