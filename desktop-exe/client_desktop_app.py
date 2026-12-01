@@ -164,7 +164,7 @@ def _build_client_url(host: str, port: int, scheme: str = "https", member_name: 
         label = f"{pc_name} (PC App .EXE)"
     device_label = urllib.parse.quote(label)
     base = _format_base_url(host, port, scheme)
-    return f"{base}/?device={device_label}"
+    return f"{base}/?mode=client&device={device_label}"
 
 
 def _setup_page_html(

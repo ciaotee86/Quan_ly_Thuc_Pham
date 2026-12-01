@@ -18,6 +18,7 @@ import {
 } from '@food-mgmt/shared-sim';
 import type { SettingsTabId } from '../state/useDesktopServer';
 import { PairingQrCode } from '../components/PairingQrCode';
+import { isLivePythonRuntime } from '../domain/app-role-mode';
 
 interface SettingsScreenProps {
   activeTab: SettingsTabId;
@@ -48,8 +49,7 @@ export function SettingsScreen({
   onResetDemoData,
   onNotify,
 }: SettingsScreenProps) {
-  const isLivePort8080 =
-    typeof window !== 'undefined' && window.location?.port === '8080';
+  const isLivePort8080 = isLivePythonRuntime();
   const [draft, setDraft] = useState<SystemConfig>(status.system_config);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<string, string>>>({});
   const [errorMsg, setErrorMsg] = useState<string | null>(null);

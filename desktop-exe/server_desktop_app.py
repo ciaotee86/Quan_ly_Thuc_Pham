@@ -19,7 +19,7 @@ import webview
 import webview.menu as wm
 
 PORT = 8080
-CLOUD_SERVER_CONSOLE_URL = "https://fefo-quan-ly-thuc-pham.onrender.com/server"
+CLOUD_SERVER_CONSOLE_URL = "https://fefo-quan-ly-thuc-pham.onrender.com/server?mode=server"
 
 
 def _resolve_runtime_paths() -> tuple[Path, Path, Path, Path, Path | None]:
@@ -113,7 +113,7 @@ def main() -> None:
 
     window = webview.create_window(
         title="Quản lý Thực phẩm FEFO — Desktop Server Console (TCP :8080)",
-        url=f"http://127.0.0.1:{PORT}/server",
+        url=f"http://127.0.0.1:{PORT}/server?mode=server",
         width=1340,
         height=850,
         min_size=(1024, 680),
@@ -127,7 +127,7 @@ def main() -> None:
         else:
             webview.create_window(
                 title="Quản lý Thực phẩm FEFO — Desktop Client",
-                url=f"http://127.0.0.1:{PORT}/?device={socket.gethostname()}+(Desktop+App+.EXE)",
+                url=f"http://127.0.0.1:{PORT}/?mode=client&device={socket.gethostname()}+(Desktop+App+.EXE)",
                 width=1280,
                 height=820,
                 min_size=(960, 640),
@@ -137,7 +137,7 @@ def main() -> None:
         window.load_url(CLOUD_SERVER_CONSOLE_URL)
 
     def open_local_console() -> None:
-        window.load_url(f"http://127.0.0.1:{PORT}/server")
+        window.load_url(f"http://127.0.0.1:{PORT}/server?mode=server")
 
     def quit_server() -> None:
         window.destroy()

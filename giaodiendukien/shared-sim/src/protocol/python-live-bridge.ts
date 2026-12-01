@@ -67,6 +67,14 @@ export function isRealBrowserEnvironment(): boolean {
   return true;
 }
 
+export function isLivePythonServerOrigin(): boolean {
+  if (!isRealBrowserEnvironment()) return false;
+  const port = window.location?.port ?? '';
+  // Exclude Vite standalone prototype dev ports (5173/5174);
+  // BOTH local TCP server (:8080) AND cloud HTTPS Render.com (port '' / 443) return true.
+  return port !== '5173' && port !== '5174';
+}
+
 export function getPythonApiBase(): string {
   if (typeof window === 'undefined') return '';
   return window.location.origin;

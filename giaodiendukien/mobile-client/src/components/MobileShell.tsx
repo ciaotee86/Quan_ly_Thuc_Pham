@@ -80,7 +80,11 @@ export function MobileShell({
   const [shareQrOpen, setShareQrOpen] = useState(false);
   const fabContainerRef = useRef<HTMLDivElement | null>(null);
   const isLivePythonMode =
-    typeof window !== 'undefined' && window.location?.port === '8080';
+    typeof window !== 'undefined' &&
+    (window.location?.protocol === 'http:' || window.location?.protocol === 'https:') &&
+    window.location?.port !== '5173' &&
+    window.location?.port !== '5174' &&
+    !(typeof navigator !== 'undefined' && /jsdom|happy-dom/i.test(navigator.userAgent || ''));
 
   const fabMenuOpen =
     controlledFabMenuOpen !== undefined ? controlledFabMenuOpen : internalFabMenuOpen;

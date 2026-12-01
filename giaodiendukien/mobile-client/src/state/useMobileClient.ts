@@ -686,12 +686,15 @@ export function useMobileClient() {
     [refreshAllData, showToast, transport],
   );
 
-  // Seamless auto-connect when opened live from Python TCP Server (port 8080) or via QR code
+  // Seamless auto-connect when opened live from Python TCP Server (local :8080 or Cloud HTTPS Render)
   useEffect(() => {
     if (typeof window === 'undefined' || typeof fetch !== 'function') return;
     const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '').toLowerCase() : '';
     if (ua.includes('jsdom') || ua.includes('happy-dom')) return;
-    if (window.location?.port !== '8080') return;
+    const proto = window.location?.protocol ?? '';
+    const winPort = window.location?.port ?? '';
+    if (proto !== 'http:' && proto !== 'https:') return;
+    if (winPort === '5173' || winPort === '5174') return;
     if (transport.getSnapshot().connection_state === 'CONNECTED') return;
 
     let cancelled = false;
@@ -703,7 +706,9 @@ export function useMobileClient() {
         const params = new URLSearchParams(window.location.search);
         const pin = params.get('pin') || st.pairing_pin || '4829';
         const ip = window.location.hostname || st.lan_ip || '127.0.0.1';
-        const port = Number(window.location.port) || Number(st.port) || 8080;
+        const port =
+          Number(winPort) ||
+          (proto === 'https:' ? 443 : Number(st.port) || 8080);
         if (cancelled) return;
         await connectToServer({ ip, port, pairing_pin: pin });
       } catch {

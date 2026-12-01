@@ -1,11 +1,21 @@
 export type AppRoleMode = 'web-client' | 'server-console' | 'combined-test';
 
 /**
- * Determines which interface role this browser tab renders:
- * - `/server` or `/admin` on live port 8080 -> Dedicated Server Admin & Monitor Console
- * - `/` or `/client` or `/web` on live port 8080 -> Dedicated Desktop Web Client (for end-users)
- * - Vitest (jsdom) / dev fallback without port 8080 -> Combined mode so all existing tests stay green
+ * Determines which interface role this app window/tab renders:
+ * - `/server`, `/admin`, or `?mode=server` -> Dedicated Server Admin & Monitor Console
+ * - `/` or `/client` or `/web` or `?mode=client` on live Python server (local :8080 or Cloud HTTPS) -> Dedicated Desktop Client
+ * - Vitest (jsdom) or Vite standalone dev (5173/5174) -> Combined mode so all tests stay green
  */
+export function isLivePythonRuntime(): boolean {
+  if (typeof window === 'undefined') return false;
+  const proto = window.location?.protocol ?? '';
+  if (proto !== 'http:' && proto !== 'https:') return false;
+  const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '').toLowerCase() : '';
+  if (ua.includes('jsdom') || ua.includes('happy-dom')) return false;
+  const port = window.location?.port ?? '';
+  return port !== '5173' && port !== '5174';
+}
+
 export function detectAppRoleMode(): AppRoleMode {
   if (typeof window === 'undefined') return 'combined-test';
   const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '').toLowerCase() : '';
@@ -19,6 +29,6 @@ export function detectAppRoleMode(): AppRoleMode {
   const path = (window.location?.pathname ?? '/').toLowerCase();
   if (path.startsWith('/server') || path.startsWith('/admin')) return 'server-console';
 
-  if (window.location?.port === '8080') return 'web-client';
+  if (isLivePythonRuntime()) return 'web-client';
   return 'combined-test';
 }
