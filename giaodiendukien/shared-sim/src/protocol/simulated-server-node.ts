@@ -8,6 +8,7 @@ import {
   isRealBrowserEnvironment,
   mapPythonErrorToProtocolError,
   pythonApiRequest,
+  setActivePythonClientId,
   type PythonRuntimeControlPayload,
 } from './python-live-bridge';
 import type {
@@ -173,10 +174,16 @@ export class SimulatedServerNode {
   private pythonLiveEnabled = false;
   private sseSource: EventSource | null = null;
   private statusPollTimer: ReturnType<typeof setInterval> | null = null;
+  private backgroundSyncTimer: ReturnType<typeof setInterval> | null = null;
+  private syncRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private syncRetryCount = 0;
+  private lifecycleListenersAttached = false;
+  private lastSyncedDataVersion = 0;
   private pythonSyncPromise: Promise<boolean> | null = null;
   private pendingPythonResync = false;
   private pendingPythonEmitPush = false;
   private pendingPythonPushSummary: string | undefined = undefined;
+  private pendingPythonPushSource: string | undefined = undefined;
   private liveClientsVersion = 0;
   private wifiSsid = '';
   private kickedByServerMessage: string | null = null;
@@ -212,8 +219,9 @@ export class SimulatedServerNode {
   }
 
   private async initPythonLiveBridge(): Promise<void> {
-    // Attach SSE immediately so no client_connected/network_changed events are missed during initial load
+    // Attach SSE & self-healing version-check safety net immediately
     this.attachPythonSse();
+    this.attachBackgroundSyncSafetyNet();
     const ok = await this.syncFromPythonServer(false);
     if (!ok) return;
     this.pythonLiveEnabled = true;
@@ -237,20 +245,108 @@ export class SimulatedServerNode {
     this.notifyStatusSubscribers();
   }
 
-  private async syncFromPythonServer(emitPush = false, pushSummary?: string): Promise<boolean> {
+  private attachBackgroundSyncSafetyNet(): void {
+    if (this.lifecycleListenersAttached || typeof window === 'undefined') return;
+    this.lifecycleListenersAttached = true;
+
+    const checkIfChanged = () => {
+      if (!this.pythonLiveEnabled || this.kickedByServerMessage || this.pythonSyncPromise) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (this.lastSyncedDataVersion <= 0) {
+        void this.syncFromPythonServer(true, 'Tự động đồng bộ dữ liệu mới từ máy chủ', 'Thiết bị gia đình');
+        return;
+      }
+      void this.syncFromPythonServer(
+        true,
+        'Tự động đồng bộ thay đổi mới từ thiết bị khác',
+        'Thiết bị gia đình',
+        this.lastSyncedDataVersion,
+      );
+    };
+
+    if (!this.backgroundSyncTimer) {
+      this.backgroundSyncTimer = setInterval(checkIfChanged, 5000);
+    }
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          checkIfChanged();
+        }
+      });
+    }
+    window.addEventListener('focus', checkIfChanged);
+    window.addEventListener('online', checkIfChanged);
+    window.addEventListener('fefo:resume', checkIfChanged);
+  }
+
+  private async syncFromPythonServer(
+    emitPush = false,
+    pushSummary?: string,
+    pushSourceDevice?: string,
+    sinceVersion?: number,
+  ): Promise<boolean> {
     if (this.pythonSyncPromise) {
-      this.pendingPythonResync = true;
-      if (emitPush) {
-        this.pendingPythonEmitPush = true;
-        this.pendingPythonPushSummary = pushSummary ?? this.pendingPythonPushSummary;
+      // Never lose an explicit full resync behind a conditional background check
+      if (sinceVersion === undefined) {
+        this.pendingPythonResync = true;
+        if (emitPush) {
+          this.pendingPythonEmitPush = true;
+          this.pendingPythonPushSummary = pushSummary ?? this.pendingPythonPushSummary;
+          this.pendingPythonPushSource = pushSourceDevice ?? this.pendingPythonPushSource;
+        }
       }
       return this.pythonSyncPromise;
     }
     this.pythonSyncPromise = (async () => {
       try {
         const clientsVerBefore = this.liveClientsVersion;
-        const res = await fetchPythonHydratedState(this.db);
-        if (!res.ok || !res.db) return false;
+        const res = await fetchPythonHydratedState(this.db, sinceVersion);
+        if (!res.ok) {
+          // If an SSE-triggered sync failed due to a transient network blip, auto-retry up to 3 times
+          if (emitPush && sinceVersion === undefined && this.syncRetryCount < 3) {
+            this.syncRetryCount += 1;
+            if (this.syncRetryTimer) clearTimeout(this.syncRetryTimer);
+            this.syncRetryTimer = setTimeout(() => {
+              this.syncRetryTimer = null;
+              void this.syncFromPythonServer(true, pushSummary, pushSourceDevice);
+            }, 1400);
+          }
+          return false;
+        }
+
+        if (res.unchanged) {
+          let metaChanged = false;
+          if (typeof res.statusPayload?.wifi_ssid === 'string' && res.statusPayload.wifi_ssid !== this.wifiSsid) {
+            this.wifiSsid = res.statusPayload.wifi_ssid;
+            metaChanged = true;
+          }
+          if (res.statusPayload?.runtime_control) {
+            const prevSig = JSON.stringify(this.runtime);
+            this.applyLiveRuntimeControl(res.statusPayload.runtime_control, false);
+            if (JSON.stringify(this.runtime) !== prevSig) metaChanged = true;
+          }
+          if (Array.isArray(res.connectedClients) && this.liveClientsVersion === clientsVerBefore) {
+            const prevSig = JSON.stringify(this.connectedClients);
+            this.connectedClients = res.connectedClients;
+            if (JSON.stringify(this.connectedClients) !== prevSig) metaChanged = true;
+          }
+          if (metaChanged) {
+            this.notifyStatusSubscribers();
+          }
+          return true;
+        }
+
+        if (!res.db) return false;
+        this.syncRetryCount = 0;
+        if (this.syncRetryTimer) {
+          clearTimeout(this.syncRetryTimer);
+          this.syncRetryTimer = null;
+        }
+
+        if (typeof res.dataVersion === 'number' && res.dataVersion > this.lastSyncedDataVersion) {
+          this.lastSyncedDataVersion = res.dataVersion;
+        }
         this.db = res.db;
         this.pythonLiveEnabled = true;
         this.runtime.simulated_latency_ms = 0;
@@ -269,14 +365,8 @@ export class SimulatedServerNode {
           this.emitPushEvent({
             type: 'INVENTORY_CHANGED',
             timestamp: this.nowFormatted(),
-            source_device: 'Python TCP Server',
-            summary: pushSummary ?? 'Đồng bộ dữ liệu thời gian thực từ SQLite',
-          });
-          this.emitPushEvent({
-            type: 'ALERTS_UPDATED',
-            timestamp: this.nowFormatted(),
-            source_device: 'Python TCP Server',
-            summary: 'Cập nhật lại FEFO và Cảnh báo từ SQLite',
+            source_device: pushSourceDevice || 'Thiết bị gia đình',
+            summary: pushSummary ?? 'Đồng bộ dữ liệu thời gian thực từ máy chủ',
           });
         }
         this.notifyStatusSubscribers();
@@ -286,10 +376,12 @@ export class SimulatedServerNode {
         if (this.pendingPythonResync) {
           const nextEmit = this.pendingPythonEmitPush;
           const nextSummary = this.pendingPythonPushSummary;
+          const nextSource = this.pendingPythonPushSource;
           this.pendingPythonResync = false;
           this.pendingPythonEmitPush = false;
           this.pendingPythonPushSummary = undefined;
-          void this.syncFromPythonServer(nextEmit, nextSummary);
+          this.pendingPythonPushSource = undefined;
+          void this.syncFromPythonServer(nextEmit, nextSummary, nextSource);
         }
       }
     })();
@@ -460,6 +552,7 @@ export class SimulatedServerNode {
       }
       const cid = `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
       this.activeSseClientId = cid;
+      setActivePythonClientId(cid);
       const sseUrl = `${getPythonApiBase()}/api/events?client_id=${encodeURIComponent(cid)}&device=${encodeURIComponent(deviceLabel)}&role=${role}`;
       const es = new EventSource(sseUrl);
       this.sseSource = es;
@@ -488,6 +581,7 @@ export class SimulatedServerNode {
       es.addEventListener('connected', (evt: MessageEvent) => {
         try {
           const parsed = JSON.parse(String(evt.data || '{}')) as {
+            data_version?: number;
             connected_clients?: unknown;
             lan_ip?: string;
             wifi_ssid?: string;
@@ -533,6 +627,14 @@ export class SimulatedServerNode {
             }
           }
           this.notifyStatusSubscribers();
+          // Reconcile immediately after SSE reconnect if another device mutated while we were briefly offline
+          if (
+            this.pythonLiveEnabled &&
+            typeof parsed.data_version === 'number' &&
+            parsed.data_version > this.lastSyncedDataVersion
+          ) {
+            void this.syncFromPythonServer(true, 'Tự đồng bộ dữ liệu mới nhất sau khi kết nối lại', 'Cloud Server');
+          }
         } catch {
           // ignore
         }
@@ -695,21 +797,52 @@ export class SimulatedServerNode {
 
       const onInventoryUpdated = (evt: MessageEvent) => {
         let action = 'inventory_updated';
+        let dataVersion = 0;
+        let sourceClientId = '';
+        let actorDevice = '';
         try {
-          const parsed = JSON.parse(String(evt.data || '{}')) as { action?: string };
+          const parsed = JSON.parse(String(evt.data || '{}')) as {
+            action?: string;
+            data_version?: number;
+            source_client_id?: string;
+            actor_device?: string;
+          };
           if (parsed.action) action = parsed.action;
+          if (typeof parsed.data_version === 'number') dataVersion = parsed.data_version;
+          if (typeof parsed.source_client_id === 'string') sourceClientId = parsed.source_client_id;
+          if (typeof parsed.actor_device === 'string') actorDevice = parsed.actor_device;
         } catch {
           // ignore
         }
+        // Skip duplicate echo for our own mutation (our mutation handler already syncs atomically)
+        if (sourceClientId && this.activeSseClientId && sourceClientId === this.activeSseClientId) {
+          return;
+        }
+        if (dataVersion > 0 && dataVersion <= this.lastSyncedDataVersion) {
+          return;
+        }
+        const actionLabels: Record<string, string> = {
+          food_added: 'Vừa thêm thực phẩm mới vào kho',
+          food_used: 'Vừa xuất dùng thực phẩm',
+          food_updated: 'Vừa cập nhật thông tin thực phẩm',
+          food_adjusted: 'Vừa kiểm kê / điều chỉnh tồn kho',
+          food_deleted: 'Vừa hủy / xóa thực phẩm khỏi kho',
+          catalog_updated: 'Vừa cập nhật danh mục kho',
+          recipe_updated: 'Vừa cập nhật công thức món ăn',
+          simulation_date: 'Vừa đổi mốc ngày FEFO',
+          config_updated: 'Vừa cập nhật cấu hình hệ thống',
+          system_reset: 'Vừa khôi phục dữ liệu kho',
+        };
+        const summary = actionLabels[action] || `Cập nhật kho theo thời gian thực (${action})`;
         this.appendPacketLog({
           direction: 'SERVER->PUSH',
           device: 'Realtime SSE (/api/events)',
           action: `SSE:${action}`,
           status: 'PUSH',
           latency_ms: 1,
-          payload_summary: `Phát sóng Realtime SSE từ Python TCP Server (${action})`,
+          payload_summary: `${summary}${actorDevice ? ` · ${actorDevice}` : ''}`,
         });
-        void this.syncFromPythonServer(true, `Đồng bộ Realtime SSE: ${action}`);
+        void this.syncFromPythonServer(true, summary, actorDevice || 'Thiết bị khác');
       };
 
       es.addEventListener('inventory_updated', onInventoryUpdated);
@@ -1068,10 +1201,14 @@ export class SimulatedServerNode {
   ): Promise<ServerResponse<ProtocolRequestMap[A]['res']>> {
     const pathname = typeof window !== 'undefined' ? (window.location?.pathname ?? '/') : '/';
     const isServerRoute = pathname.startsWith('/server') || pathname.startsWith('/admin');
+    const queryDevice =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location?.search ?? '').get('device')?.trim() || ''
+        : '';
     const deviceLabel = this.pythonLiveEnabled
       ? isServerRoute
         ? 'Server Console'
-        : 'Web Client (PC)'
+        : queryDevice || 'Web Client (PC)'
       : 'Desktop Server';
     return this.dispatchInternal(action, payload, {
       source: 'desktop',
@@ -2016,6 +2153,7 @@ export class SimulatedServerNode {
         brand: p.brand ?? '',
         description: p.description ?? '',
         notes: p.note ?? '',
+        actor_device: p.actor_device ?? deviceName,
       });
       return res.ok ? null : mapPythonErrorToProtocolError(res, 'VALIDATION_ERROR', 'Không thể thêm lô thực phẩm.');
     }
@@ -2033,6 +2171,7 @@ export class SimulatedServerNode {
         expiration_date: p.input.expiry_date,
         min_threshold: p.input.min_threshold,
         notes: p.input.note ?? '',
+        actor_device: p.input.actor_device ?? deviceName,
       });
       if (!updRes.ok) {
         return mapPythonErrorToProtocolError(updRes, 'VALIDATION_ERROR', 'Không thể cập nhật lô.');

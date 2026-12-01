@@ -364,9 +364,14 @@ def _record_server_trace(
     global _TRACE_SEQ
     if method in ("OPTIONS", "HEAD"):
         return
-    # Skip high-frequency status polling noise unless it failed or explicitly requested
+    # Skip high-frequency status/sync polling noise unless it failed or explicitly requested
     if path == "/api/status" and status < 400 and req_headers.get("x-explicit-action") != "1":
         return
+    if path == "/api/sync-state" and status < 400:
+        if isinstance(result, dict) and result.get("unchanged"):
+            return
+        if req_headers.get("x-explicit-action") != "1":
+            return
     # Skip internal Server Console hydration GETs so the trace highlights real Client/Mutation activity
     client_role = req_headers.get("x-client-role", "").strip().lower()
     if client_role == "server" and method == "GET" and status < 400:
@@ -435,6 +440,7 @@ def _maybe_inject_runtime_fault(
         return None
     if path in (
         "/api/status",
+        "/api/sync-state",
         "/api/events",
         "/api/system/runtime-control",
         "/api/system/disconnect-client",
@@ -620,7 +626,7 @@ def _json_response(
         "Connection": "close",
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type, Authorization, Cache-Control, X-Client-Role, X-Explicit-Action",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization, Cache-Control, X-Client-Role, X-Client-Id, X-Explicit-Action",
         "Access-Control-Max-Age": "86400",
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
@@ -675,6 +681,14 @@ def _stream_sse(
         ).encode("ascii")
         client_sock.sendall(headers)
         net_info = _get_network_info()
+        current_data_version = 0
+        try:
+            services = _load_core_services()
+            ver_fn = getattr(services, "get_data_version", None)
+            if callable(ver_fn):
+                current_data_version = int(ver_fn())
+        except Exception:
+            current_data_version = 0
         connected_payload: dict[str, Any] = {
             "ok": True,
             "request_id": request_id,
@@ -682,6 +696,7 @@ def _stream_sse(
             "device_name": device_name,
             "ip_address": peer_ip,
             "role": role,
+            "data_version": current_data_version,
             "lan_ip": net_info["lan_ip"],
             "wifi_ssid": net_info["wifi_ssid"],
             "runtime_control": _get_runtime_state(),
@@ -931,13 +946,72 @@ def _normalize_date_payload(payload: dict[str, Any]) -> dict[str, Any]:
     return {"simulation_date": str(date_val), "new_date_str": str(date_val)}
 
 
-def _dispatch(method: str, path: str, query: dict[str, str], payload: dict[str, Any]) -> tuple[int, Any]:
+def _build_status_enrichment() -> dict[str, Any]:
+    net_info = _get_network_info()
+    lan_ip = net_info["lan_ip"]
+    base_url = _get_public_base_url(lan_ip, _ACTIVE_PORT)
+    is_cloud = bool(os.environ.get("RENDER") or os.environ.get("RENDER_EXTERNAL_URL"))
+    return {
+        "port": _ACTIVE_PORT,
+        "lan_ip": lan_ip,
+        "wifi_ssid": net_info["wifi_ssid"],
+        "cloud_hosted": is_cloud,
+        "public_url": base_url,
+        "server_time": _local_timestamp(),
+        "server_url": f"{base_url}/server",
+        "desktop_url": f"{base_url}/",
+        "web_client_url": f"{base_url}/",
+        "mobile_url": f"{base_url}/mobile/",
+        "sse_subscribers": len(SSE_BROKER.get_connected_clients()),
+        "connected_clients": SSE_BROKER.get_connected_clients(),
+        "runtime_control": _get_runtime_state(),
+        "recent_traces": _get_recent_traces(40),
+    }
+
+
+def _publish_inventory_update(
+    services: Any,
+    action: str,
+    result: Any,
+    payload: dict[str, Any],
+    req_headers: dict[str, str] | None = None,
+) -> None:
+    hdrs = req_headers or {}
+    ver_fn = getattr(services, "get_data_version", None)
+    data_version = int(ver_fn()) if callable(ver_fn) else 0
+    source_client_id = hdrs.get("x-client-id", "").strip()
+    actor_device = (
+        str(payload.get("actor_device", "")).strip()
+        if isinstance(payload, dict)
+        else ""
+    )
+    SSE_BROKER.publish(
+        "inventory_updated",
+        {
+            "action": action,
+            "data_version": data_version,
+            "source_client_id": source_client_id,
+            "actor_device": actor_device,
+            "timestamp": _utc_timestamp(),
+            "data": result,
+        },
+    )
+
+
+def _dispatch(
+    method: str,
+    path: str,
+    query: dict[str, str],
+    payload: dict[str, Any],
+    req_headers: dict[str, str] | None = None,
+) -> tuple[int, Any]:
     """Route REST endpoints strictly to `server.core_services`."""
     if method == "OPTIONS":
         return HTTPStatus.NO_CONTENT, None
 
     route_methods: dict[str, str] = {
         "/api/status": "GET",
+        "/api/sync-state": "GET",
         "/api/events": "GET",
         "/api/catalogs": "GET",
         "/api/fefo": "GET",
@@ -986,33 +1060,35 @@ def _dispatch(method: str, path: str, query: dict[str, str], payload: dict[str, 
 
     services = _load_core_services()
 
+    if path == "/api/sync-state":
+        ver_fn = getattr(services, "get_data_version", None)
+        current_ver = int(ver_fn()) if callable(ver_fn) else 0
+        since_raw = str(query.get("since_version", "")).strip()
+        if since_raw.isdigit() and int(since_raw) == current_ver and current_ver > 0:
+            net_info = _get_network_info()
+            return HTTPStatus.OK, {
+                "ok": True,
+                "unchanged": True,
+                "data_version": current_ver,
+                "lan_ip": net_info["lan_ip"],
+                "wifi_ssid": net_info["wifi_ssid"],
+                "connected_clients": SSE_BROKER.get_connected_clients(),
+                "runtime_control": _get_runtime_state(),
+            }
+        sync_fn = _find_service(services, ("get_sync_state",))
+        bundle = dict(_call_with_query(sync_fn, query))
+        st = dict(bundle.get("status") or {})
+        st.update(_build_status_enrichment())
+        bundle["status"] = st
+        bundle["unchanged"] = False
+        return HTTPStatus.OK, bundle
+
     if path == "/api/status":
         function = _find_service(services, ("get_status",))
         status_data = _call_with_query(function, query)
         if isinstance(status_data, dict):
-            net_info = _get_network_info()
-            lan_ip = net_info["lan_ip"]
-            base_url = _get_public_base_url(lan_ip, _ACTIVE_PORT)
-            is_cloud = bool(os.environ.get("RENDER") or os.environ.get("RENDER_EXTERNAL_URL"))
             status_data = dict(status_data)
-            status_data.update(
-                {
-                    "port": _ACTIVE_PORT,
-                    "lan_ip": lan_ip,
-                    "wifi_ssid": net_info["wifi_ssid"],
-                    "cloud_hosted": is_cloud,
-                    "public_url": base_url,
-                    "server_time": _local_timestamp(),
-                    "server_url": f"{base_url}/server",
-                    "desktop_url": f"{base_url}/",
-                    "web_client_url": f"{base_url}/",
-                    "mobile_url": f"{base_url}/mobile/",
-                    "sse_subscribers": len(SSE_BROKER.get_connected_clients()),
-                    "connected_clients": SSE_BROKER.get_connected_clients(),
-                    "runtime_control": _get_runtime_state(),
-                    "recent_traces": _get_recent_traces(40),
-                }
-            )
+            status_data.update(_build_status_enrichment())
         return HTTPStatus.OK, status_data
 
     if path == "/api/catalogs":
@@ -1060,30 +1136,21 @@ def _dispatch(method: str, path: str, query: dict[str, str], payload: dict[str, 
         )
         norm_payload = _normalize_date_payload(payload)
         result = _call_with_payload(function, norm_payload)
-        SSE_BROKER.publish(
-            "inventory_updated",
-            {"action": "simulation_date", "timestamp": _utc_timestamp(), "data": result},
-        )
+        _publish_inventory_update(services, "simulation_date", result, payload, req_headers)
         return HTTPStatus.OK, result
 
     if path == "/api/food/add":
         function = _find_service(services, ("add_food_item", "add_food", "create_food_item"))
         norm_payload = _normalize_add_payload(payload)
         result = _call_with_payload(function, norm_payload)
-        SSE_BROKER.publish(
-            "inventory_updated",
-            {"action": "food_added", "timestamp": _utc_timestamp(), "data": result},
-        )
+        _publish_inventory_update(services, "food_added", result, payload, req_headers)
         return HTTPStatus.CREATED, result
 
     if path == "/api/food/update":
         function = _find_service(services, ("update_food_item", "update_food"))
         norm_payload = _normalize_add_payload(payload)
         result = _call_with_payload(function, norm_payload)
-        SSE_BROKER.publish(
-            "inventory_updated",
-            {"action": "food_updated", "timestamp": _utc_timestamp(), "data": result},
-        )
+        _publish_inventory_update(services, "food_updated", result, payload, req_headers)
         return HTTPStatus.OK, result
 
     if path == "/api/food/use":
@@ -1098,10 +1165,7 @@ def _dispatch(method: str, path: str, query: dict[str, str], payload: dict[str, 
             result = function(int(item_id), float(quantity), str(reason), str(actor_device))
         except (TypeError, ValueError) as exc:
             raise HttpRequestError(str(exc)) from exc
-        SSE_BROKER.publish(
-            "inventory_updated",
-            {"action": "food_used", "timestamp": _utc_timestamp(), "data": result},
-        )
+        _publish_inventory_update(services, "food_used", result, payload, req_headers)
         return HTTPStatus.OK, result
 
     if path == "/api/food/adjust":
@@ -1110,10 +1174,7 @@ def _dispatch(method: str, path: str, query: dict[str, str], payload: dict[str, 
         )
         norm_payload = _normalize_adjust_payload(payload)
         result = _call_with_payload(function, norm_payload)
-        SSE_BROKER.publish(
-            "inventory_updated",
-            {"action": "food_adjusted", "timestamp": _utc_timestamp(), "data": result},
-        )
+        _publish_inventory_update(services, "food_adjusted", result, payload, req_headers)
         return HTTPStatus.OK, result
 
     if path == "/api/food/delete":
@@ -1121,91 +1182,61 @@ def _dispatch(method: str, path: str, query: dict[str, str], payload: dict[str, 
             services, ("delete_food_item", "soft_delete_food", "delete_food")
         )
         result = _call_with_payload(function, payload)
-        SSE_BROKER.publish(
-            "inventory_updated",
-            {"action": "food_deleted", "timestamp": _utc_timestamp(), "data": result},
-        )
+        _publish_inventory_update(services, "food_deleted", result, payload, req_headers)
         return HTTPStatus.OK, result
 
     if path == "/api/catalogs/category/save":
         function = _find_service(services, ("save_category",))
         result = _call_with_payload(function, payload)
-        SSE_BROKER.publish(
-            "inventory_updated",
-            {"action": "catalog_updated", "timestamp": _utc_timestamp(), "data": result},
-        )
+        _publish_inventory_update(services, "catalog_updated", result, payload, req_headers)
         return HTTPStatus.OK, result
 
     if path == "/api/catalogs/category/delete":
         function = _find_service(services, ("delete_category",))
         result = _call_with_payload(function, payload)
-        SSE_BROKER.publish(
-            "inventory_updated",
-            {"action": "catalog_updated", "timestamp": _utc_timestamp(), "data": result},
-        )
+        _publish_inventory_update(services, "catalog_updated", result, payload, req_headers)
         return HTTPStatus.OK, result
 
     if path == "/api/catalogs/unit/save":
         function = _find_service(services, ("save_unit",))
         result = _call_with_payload(function, payload)
-        SSE_BROKER.publish(
-            "inventory_updated",
-            {"action": "catalog_updated", "timestamp": _utc_timestamp(), "data": result},
-        )
+        _publish_inventory_update(services, "catalog_updated", result, payload, req_headers)
         return HTTPStatus.OK, result
 
     if path == "/api/catalogs/unit/delete":
         function = _find_service(services, ("delete_unit",))
         result = _call_with_payload(function, payload)
-        SSE_BROKER.publish(
-            "inventory_updated",
-            {"action": "catalog_updated", "timestamp": _utc_timestamp(), "data": result},
-        )
+        _publish_inventory_update(services, "catalog_updated", result, payload, req_headers)
         return HTTPStatus.OK, result
 
     if path == "/api/catalogs/location/save":
         function = _find_service(services, ("save_location",))
         result = _call_with_payload(function, payload)
-        SSE_BROKER.publish(
-            "inventory_updated",
-            {"action": "catalog_updated", "timestamp": _utc_timestamp(), "data": result},
-        )
+        _publish_inventory_update(services, "catalog_updated", result, payload, req_headers)
         return HTTPStatus.OK, result
 
     if path == "/api/catalogs/location/delete":
         function = _find_service(services, ("delete_location",))
         result = _call_with_payload(function, payload)
-        SSE_BROKER.publish(
-            "inventory_updated",
-            {"action": "catalog_updated", "timestamp": _utc_timestamp(), "data": result},
-        )
+        _publish_inventory_update(services, "catalog_updated", result, payload, req_headers)
         return HTTPStatus.OK, result
 
     if path == "/api/recipes/save":
         function = _find_service(services, ("save_recipe",))
         result = _call_with_payload(function, payload)
-        SSE_BROKER.publish(
-            "inventory_updated",
-            {"action": "recipe_updated", "timestamp": _utc_timestamp(), "data": result},
-        )
+        _publish_inventory_update(services, "recipe_updated", result, payload, req_headers)
         return HTTPStatus.OK, result
 
     if path == "/api/recipes/delete":
         function = _find_service(services, ("delete_recipe",))
         result = _call_with_payload(function, payload)
-        SSE_BROKER.publish(
-            "inventory_updated",
-            {"action": "recipe_updated", "timestamp": _utc_timestamp(), "data": result},
-        )
+        _publish_inventory_update(services, "recipe_updated", result, payload, req_headers)
         return HTTPStatus.OK, result
 
     if path == "/api/system/config":
         function = _find_service(services, ("update_system_config",))
         result = function(payload)
-        SSE_BROKER.publish(
-            "inventory_updated",
-            {"action": "config_updated", "timestamp": _utc_timestamp(), "data": result},
-        )
+        _publish_inventory_update(services, "config_updated", result, payload, req_headers)
         return HTTPStatus.OK, result
 
     if path == "/api/system/runtime-control":
@@ -1247,10 +1278,7 @@ def _dispatch(method: str, path: str, query: dict[str, str], payload: dict[str, 
     if path == "/api/system/reset":
         function = _find_service(services, ("quick_reset",))
         result = _call_with_payload(function, payload)
-        SSE_BROKER.publish(
-            "inventory_updated",
-            {"action": "system_reset", "timestamp": _utc_timestamp(), "data": result},
-        )
+        _publish_inventory_update(services, "system_reset", result, payload, req_headers)
         return HTTPStatus.OK, result
 
     return HTTPStatus.NOT_FOUND, {"error": "Không tìm thấy API.", "path": path}
@@ -1292,14 +1320,14 @@ def _handle_client(client_sock: socket.socket, client_address: tuple[str, int]) 
             elif method == "HEAD" and path == "/api/status":
                 status, result = HTTPStatus.OK, None
             else:
-                if path != "/api/status":
+                if path not in ("/api/status", "/api/sync-state"):
                     SSE_BROKER.touch_by_ip(peer_ip)
                 fault_hit = _maybe_inject_runtime_fault(method, path, _headers)
                 if fault_hit is not None:
                     status, result = fault_hit
                 else:
                     payload = _parse_json_body(body) if method == "POST" else {}
-                    status, result = _dispatch(method, path, query, payload)
+                    status, result = _dispatch(method, path, query, payload, req_headers=_headers)
 
             response_payload = result
             if status >= 400:

@@ -9,14 +9,17 @@ Zero foreign-key relationships in SQLite.
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from server.database import (
     create_snapshot as db_create_snapshot,
     execute_mutation,
     get_db_backend,
+    get_db_version,
     query_all,
+    query_batch,
     query_one,
     quick_reset as db_quick_reset,
 )
@@ -35,10 +38,11 @@ class SystemConfigModel:
         rows = query_all("SELECT setting_key, setting_value FROM system_settings;")
         return {str(r["setting_key"]): str(r["setting_value"]) for r in rows}
 
-    def get_config(self) -> Dict[str, Any]:
-        settings = self.get_all_settings_raw()
-        sim_date = settings.get("simulation_date") or date.today().strftime("%Y-%m-%d")
+    def get_db_version(self) -> int:
+        return get_db_version()
 
+    def build_config_from_settings(self, settings: Dict[str, str]) -> Dict[str, Any]:
+        sim_date = settings.get("simulation_date") or date.today().strftime("%Y-%m-%d")
         return {
             "timezone": settings.get("timezone", self.DEFAULT_TIMEZONE),
             "simulation_date": sim_date,
@@ -57,6 +61,179 @@ class SystemConfigModel:
             "app_version": settings.get("app_version", "1.0.0-PROD"),
             "db_backend": get_db_backend(),
             "raw_settings": settings,
+        }
+
+    def get_config(self) -> Dict[str, Any]:
+        settings = self.get_all_settings_raw()
+        return self.build_config_from_settings(settings)
+
+    def fetch_full_sync_snapshot(self, audit_limit: int = 200) -> Dict[str, Any]:
+        """Fetch all client-hydration tables in ONE single batched DB roundtrip."""
+        safe_limit = max(1, min(500, int(audit_limit)))
+        (
+            settings_rows,
+            categories,
+            locations,
+            units,
+            foods,
+            inv_rows,
+            audit_rows,
+            recipe_rows,
+        ) = query_batch(
+            [
+                ("SELECT setting_key, setting_value FROM system_settings;", ()),
+                ("SELECT * FROM categories ORDER BY category_id;", ()),
+                ("SELECT * FROM storage_locations ORDER BY location_id;", ()),
+                ("SELECT * FROM units ORDER BY unit_id;", ()),
+                (
+                    """
+                    SELECT f.*, c.category_name
+                    FROM foods f
+                    LEFT JOIN categories c ON f.category_id = c.category_id
+                    ORDER BY f.food_name;
+                    """,
+                    (),
+                ),
+                (
+                    """
+                    SELECT
+                        fi.item_id, fi.food_id, f.food_code, f.food_name, f.brand, f.image_url,
+                        c.category_id, c.category_name,
+                        sl.location_id, sl.location_name, sl.area_type,
+                        u.unit_id, u.unit_name,
+                        fi.current_quantity, fi.min_threshold,
+                        fi.import_date, fi.expiration_date, fi.status, fi.notes
+                    FROM food_items fi
+                    JOIN foods f ON fi.food_id = f.food_id
+                    JOIN categories c ON f.category_id = c.category_id
+                    JOIN storage_locations sl ON fi.location_id = sl.location_id
+                    JOIN units u ON fi.unit_id = u.unit_id
+                    ORDER BY fi.expiration_date ASC, fi.import_date ASC, fi.item_id ASC;
+                    """,
+                    (),
+                ),
+                (
+                    """
+                    SELECT
+                        it.transaction_id,
+                        it.item_id,
+                        it.action_type,
+                        it.change_quantity,
+                        it.remaining_quantity,
+                        it.reason,
+                        it.transaction_time,
+                        f.food_name,
+                        u.unit_name,
+                        sl.location_name
+                    FROM inventory_transactions it
+                    JOIN food_items fi ON it.item_id = fi.item_id
+                    JOIN foods f ON fi.food_id = f.food_id
+                    JOIN units u ON fi.unit_id = u.unit_id
+                    JOIN storage_locations sl ON fi.location_id = sl.location_id
+                    ORDER BY it.transaction_id DESC LIMIT ?;
+                    """,
+                    (safe_limit,),
+                ),
+                (
+                    "SELECT recipe_id, recipe_name, required_ingredients, cooking_guide FROM recipes ORDER BY recipe_id;",
+                    (),
+                ),
+            ]
+        )
+
+        settings = {str(r["setting_key"]): str(r["setting_value"]) for r in settings_rows}
+        cfg = self.build_config_from_settings(settings)
+        ref_date = cfg["simulation_date"]
+
+        # Compute reference counts in Python from the already-fetched rows (0 extra queries!)
+        cat_counts: Dict[int, int] = {}
+        for f in foods:
+            cid = int(f["category_id"])
+            cat_counts[cid] = cat_counts.get(cid, 0) + 1
+        unit_counts: Dict[int, int] = {}
+        loc_counts: Dict[int, int] = {}
+        food_counts: Dict[int, int] = {}
+        for it in inv_rows:
+            uid = int(it["unit_id"])
+            lid = int(it["location_id"])
+            fid = int(it["food_id"])
+            unit_counts[uid] = unit_counts.get(uid, 0) + 1
+            loc_counts[lid] = loc_counts.get(lid, 0) + 1
+            food_counts[fid] = food_counts.get(fid, 0) + 1
+
+        ref_counts = {
+            "categories": cat_counts,
+            "units": unit_counts,
+            "locations": loc_counts,
+            "foods": food_counts,
+        }
+        for cat in categories:
+            cat["reference_count"] = cat_counts.get(int(cat["category_id"]), 0)
+        for unit in units:
+            unit["reference_count"] = unit_counts.get(int(unit["unit_id"]), 0)
+        for loc in locations:
+            loc["reference_count"] = loc_counts.get(int(loc["location_id"]), 0)
+        for food in foods:
+            food["reference_count"] = food_counts.get(int(food["food_id"]), 0)
+
+        # Enrich inventory rows with days_remaining & fefo_priority
+        inventory: List[Dict[str, Any]] = []
+        for row in inv_rows:
+            item = dict(row)
+            days_left = self.calculate_days_left(str(item["expiration_date"]), ref_date)
+            item["days_remaining"] = days_left
+            item["days_left"] = days_left
+            item["fefo_priority"] = self.classify_fefo_priority(days_left, cfg)
+            inventory.append(item)
+
+        # Resolve recipe ingredient names in Python
+        food_code_map = {
+            str(f["food_code"]).strip().upper(): f for f in foods if f.get("food_code")
+        }
+        recipes: List[Dict[str, Any]] = []
+        for r in recipe_rows:
+            raw_ing = r.get("required_ingredients")
+            ing_tokens: List[str] = []
+            if isinstance(raw_ing, list):
+                ing_tokens = [str(x).strip() for x in raw_ing if str(x).strip()]
+            elif raw_ing:
+                raw_str = str(raw_ing).strip()
+                try:
+                    parsed = json.loads(raw_str)
+                    if isinstance(parsed, list):
+                        ing_tokens = [str(x).strip() for x in parsed if str(x).strip()]
+                    else:
+                        ing_tokens = [x.strip() for x in raw_str.split(",") if x.strip()]
+                except Exception:
+                    ing_tokens = [x.strip() for x in raw_str.split(",") if x.strip()]
+            ing_names = [
+                (food_code_map[tok.upper()]["food_name"] if tok.upper() in food_code_map else tok)
+                for tok in ing_tokens
+            ]
+            recipes.append(
+                {
+                    "recipe_id": int(r["recipe_id"]),
+                    "recipe_name": r["recipe_name"],
+                    "required_ingredients": ing_tokens,
+                    "required_ingredient_names": ing_names,
+                    "cooking_guide": r["cooking_guide"],
+                }
+            )
+
+        return {
+            "data_version": get_db_version(),
+            "config": cfg,
+            "catalogs": {
+                "categories": categories,
+                "locations": locations,
+                "storage_locations": locations,
+                "units": units,
+                "foods": foods,
+                "reference_counts": ref_counts,
+            },
+            "inventory": inventory,
+            "audit_log": audit_rows,
+            "recipes": recipes,
         }
 
     def get_simulation_date(self) -> str:
