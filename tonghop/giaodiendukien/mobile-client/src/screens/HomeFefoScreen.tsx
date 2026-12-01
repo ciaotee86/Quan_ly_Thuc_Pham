@@ -140,19 +140,18 @@ export function HomeFefoScreen({
           <button
             type="button"
             className="mob-lux-btn-gold"
-            onClick={onOpenCreateFood}
-            disabled={isOfflineReadOnly}
+            onClick={() => onOpenRecipes(undefined)}
           >
-            <Plus size={15} aria-hidden="true" />
-            <span>Thêm thực phẩm</span>
+            <ChefHat size={15} aria-hidden="true" />
+            <span>Thực đơn ({recipes.length} món)</span>
           </button>
           <button
             type="button"
             className="mob-lux-btn-ghost"
-            onClick={() => onOpenRecipes(undefined)}
+            onClick={onOpenAlerts}
           >
-            <ChefHat size={15} aria-hidden="true" />
-            <span>Thực đơn ({recipes.length})</span>
+            <AlertTriangle size={15} aria-hidden="true" />
+            <span>Cảnh báo ({expiredCount + expiringSoonCount})</span>
           </button>
         </div>
       </section>

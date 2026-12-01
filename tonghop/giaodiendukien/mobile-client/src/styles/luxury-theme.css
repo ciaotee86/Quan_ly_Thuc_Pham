@@ -181,23 +181,105 @@ body {
   cursor: pointer;
 }
 
-/* ── 3. PORCELAIN CARDS, CHIPS & SECTION HEADERS ── */
+/* ── 3. PORCELAIN CARDS, PRIORITY MEDALLIONS, CHIPS & SHEETS ── */
+.pantry-card,
 .mob-card,
 .mob-food-card,
 .mob-recipe-card,
 .mob-kpi-card {
-  background: var(--bg-surface);
-  border: 1px solid rgba(201, 159, 73, 0.24);
-  border-radius: 16px;
-  box-shadow: 0 3px 12px rgba(19, 34, 32, 0.045);
+  background: linear-gradient(180deg, #FFFEFC 0%, #FCF9F2 100%);
+  border: 1px solid rgba(201, 159, 73, 0.26);
+  border-radius: 17px;
+  box-shadow: 0 4px 14px -4px rgba(19, 34, 32, 0.06), 0 1px 2px rgba(201, 159, 73, 0.08);
+  transition: transform 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.pantry-card:active {
+  transform: scale(0.992);
+}
+
+.mob-kpi-chip-card {
+  background: linear-gradient(180deg, #FFFEFC 0%, #FAF6EC 100%);
+  border: 1px solid rgba(201, 159, 73, 0.28);
+  border-radius: 15px;
+  box-shadow: 0 3px 10px -4px rgba(19, 34, 32, 0.06);
+  transition: all 150ms ease;
+}
+
+.mob-kpi-chip-card .kpi-num {
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+
+.mob-kpi-chip-card-active {
+  background: linear-gradient(135deg, #EDF7F4 0%, #FBF4E3 100%);
+  border-color: var(--gold-base);
+  box-shadow: 0 6px 16px -6px rgba(12, 89, 80, 0.22);
+}
+
+.mob-chip {
+  background: #FFFEFB;
+  border: 1px solid rgba(201, 159, 73, 0.3);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-weight: 600;
 }
 
 .mob-chip-active,
 .mob-chip.is-active {
-  background: linear-gradient(135deg, #0D6157 0%, #09453E 100%);
-  border-color: #09453E;
+  background: linear-gradient(135deg, #0D6157 0%, #083E38 100%);
+  border-color: rgba(214, 174, 91, 0.55);
+  color: #FCF7E8;
+  box-shadow: 0 5px 14px rgba(12, 89, 80, 0.26);
+}
+
+.mob-food-thumb,
+.mob-food-icon-box {
+  border-radius: 13px;
+  border: 1px solid rgba(201, 159, 73, 0.26);
+  background: linear-gradient(135deg, #EDF7F4 0%, #FBF5E6 100%);
+}
+
+.mob-banner-alert {
+  border-radius: 15px;
+  box-shadow: 0 4px 12px -4px rgba(19, 34, 32, 0.08);
+}
+
+.btn-primary {
+  background: linear-gradient(135deg, #0E695F 0%, #08443E 100%);
+  border-color: #08443E;
   color: #FFFEFA;
-  box-shadow: 0 4px 12px rgba(12, 89, 80, 0.22);
+  border-radius: 12px;
+  box-shadow: 0 5px 14px rgba(12, 89, 80, 0.24);
+}
+
+.btn-secondary {
+  background: #FFFEFB;
+  border: 1px solid rgba(201, 159, 73, 0.38);
+  color: var(--text-primary);
+  border-radius: 12px;
+}
+
+.mob-sheet-backdrop {
+  background: rgba(5, 22, 20, 0.54);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+}
+
+.mob-sheet {
+  background: linear-gradient(180deg, #FFFEFC 0%, #FAF7F0 100%);
+  border-top: 1.5px solid rgba(201, 159, 73, 0.42);
+  border-radius: 24px 24px 0 0;
+  box-shadow: 0 -16px 40px rgba(5, 24, 22, 0.22);
+}
+
+.mob-sheet-handle {
+  background: linear-gradient(90deg, rgba(201, 159, 73, 0.4), var(--gold-base), rgba(201, 159, 73, 0.4));
+}
+
+.mob-sheet-title {
+  font-family: var(--font-display);
+  font-size: 19px;
 }
 
 /* ── 4. FLOATING FROSTED-GLASS BOTTOM DOCK & GOLD-RIMMED FAB ── */

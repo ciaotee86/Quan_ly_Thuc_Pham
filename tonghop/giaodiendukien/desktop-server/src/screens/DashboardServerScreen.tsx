@@ -4,12 +4,13 @@ import {
   AlertOctagon,
   AlertTriangle,
   ArrowUpRight,
+  Bell,
   ChefHat,
   Database,
   Flame,
+  Monitor,
   Package,
   Play,
-  Plus,
   QrCode,
   Radio,
   Smartphone,
@@ -177,30 +178,38 @@ export function DashboardServerScreen({
   if (isServerConsole) {
     return (
       <div className="screen-stack" data-testid="dsk-screen-DSK-01">
-        <div className="screen-header-bar">
-          <div>
-            <h1 className="t-view-title">Bảng Giám sát & Điều khiển TCP Socket Server</h1>
-            <p className="t-meta">
-              Lắng nghe trên <strong className="mono-num">0.0.0.0:{status.system_config.server_port}</strong> ·
-              {status.wifi_ssid ? (
-                <>
-                  {' '}Wi-Fi: <strong>{status.wifi_ssid}</strong> (<strong className="mono-num">{status.system_config.server_ip}</strong>) ·
-                </>
-              ) : (
-                <>
-                  {' '}IP LAN: <strong className="mono-num">{status.system_config.server_ip}</strong> ·
-                </>
-              )}
-              {' '}CSDL: <strong className="mono-num">database/food_management.db (SQLite 3NF · WAL)</strong>
-            </p>
+        <section className="lux-hero-banner" aria-label="Trung tâm Giám sát Máy chủ">
+          <div className="lux-hero-left">
+            <BrandLogo size={50} />
+            <div>
+              <div className="lux-hero-eyebrow">
+                <Sparkles size={12} />
+                <span>Maison FEFO · Trung tâm Điều phối Máy chủ</span>
+              </div>
+              <h1 className="lux-hero-title">Bảng Giám sát &amp; Điều khiển Server</h1>
+              <p className="lux-hero-desc">
+                Lắng nghe trên <strong className="mono-num" style={{ color: '#F5E1A8' }}>0.0.0.0:{status.system_config.server_port}</strong> ·
+                {status.wifi_ssid ? (
+                  <>
+                    {' '}Wi-Fi: <strong style={{ color: '#F5E1A8' }}>{status.wifi_ssid}</strong> (<strong className="mono-num">{status.system_config.server_ip}</strong>) ·
+                  </>
+                ) : (
+                  <>
+                    {' '}IP LAN: <strong className="mono-num" style={{ color: '#F5E1A8' }}>{status.system_config.server_ip}</strong> ·
+                  </>
+                )}
+                {' '}CSDL: <strong className="mono-num" style={{ color: '#F5E1A8' }}>SQLite 3NF · Cloud/WAL</strong>
+              </p>
+            </div>
           </div>
 
-          <div className="toolbar-actions">
+          <div className="lux-hero-actions">
             <button
               type="button"
-              className={`btn btn-sm ${serverRunning ? 'btn-danger' : 'btn-primary'}`}
+              className={`btn btn-sm ${serverRunning ? 'btn-danger' : 'btn-lux-gold'}`}
               onClick={onToggleServerRunning}
               data-testid="dsk-server-toggle-listener"
+              style={{ height: 36, padding: '0 14px', borderRadius: 10 }}
             >
               {serverRunning ? <Square size={12} /> : <Play size={12} />}
               <span>{serverRunning ? 'Tạm dừng Server' : 'Bật Server'}</span>
@@ -209,22 +218,24 @@ export function DashboardServerScreen({
               href="/"
               target="_blank"
               rel="noreferrer"
-              className="btn btn-primary btn-sm"
+              className="btn-lux-gold"
               style={{ textDecoration: 'none' }}
             >
-              💻 Mở Web Client (PC)
+              <Monitor size={14} />
+              <span>Web Client (PC)</span>
             </a>
             <a
               href="/mobile/"
               target="_blank"
               rel="noreferrer"
-              className="btn btn-secondary btn-sm"
+              className="btn-lux-outline"
               style={{ textDecoration: 'none' }}
             >
-              📱 Mở Mobile Client
+              <Smartphone size={14} />
+              <span>Mobile Client</span>
             </a>
           </div>
-        </div>
+        </section>
 
         {/* 4 Server-focused KPI Tiles */}
         {(() => {
@@ -594,19 +605,21 @@ export function DashboardServerScreen({
           <button
             type="button"
             className="btn-lux-gold"
-            onClick={onOpenAddFood}
-            disabled={!dbHealthy}
-          >
-            <Plus size={15} />
-            <span>Nhập thực phẩm</span>
-          </button>
-          <button
-            type="button"
-            className="btn-lux-outline"
             onClick={() => onNavigate('DSK-02')}
           >
             <ChefHat size={15} />
             <span>FEFO &amp; Gợi ý món</span>
+          </button>
+          <button
+            type="button"
+            className="btn-lux-outline"
+            onClick={() => onNavigate('DSK-04')}
+          >
+            <Bell size={15} />
+            <span>
+              Cảnh báo &amp; Đi chợ
+              {alerts.total_alert_badge_count > 0 ? ` (${alerts.total_alert_badge_count})` : ''}
+            </span>
           </button>
         </div>
       </section>
