@@ -2,31 +2,35 @@
 
 > **Môn học**: Lập Trình Mạng — GVHD: **TS. Đặng Hùng Vĩ** (ĐH Kiến trúc Đà Nẵng)  
 > **Nhóm thực hiện**: **Nhóm Thầy Bùa Mao Sơn** (Nguyễn Việt Quang, Trần Lê Quốc Thịnh, Nguyễn Thiện Quân, Nguyễn Hữu Nhân, Lê Bạch Tấn Khang)  
-> **Đề tài**: Xây dựng hệ thống quản lý thực phẩm gia đình theo nguyên tắc **FEFO** (*First Expired, First Out*) với kiến trúc **Client–Server TCP Socket thuần Python**, CSDL **SQLite 3NF (WAL + RLock ACID)** và đồng bộ đa thiết bị **Realtime SSE**.
+> **Đề tài**: Hệ thống quản lý thực phẩm gia đình theo nguyên tắc **FEFO** (*First Expired, First Out*) với kiến trúc **Client–Server TCP Socket thuần Python**, CSDL **SQLite 3NF (WAL + RLock ACID)**, đồng bộ đa thiết bị **Realtime SSE**, hỗ trợ **Cloud Turso (Hrana HTTP v2)**, **AI Vision Scan**, **Desktop EXE** và **Android APK**.
 
 ---
 
-## 🚀 Chạy Nhanh 1-Click Trên Windows (Phục Vụ Demo / Báo Cáo)
+## 🚀 Chạy Nhanh 1-Click Trên Windows (`tonghop/`)
 
-Chỉ cần **Python 3.10+** (không cần cài thư viện ngoài cho toàn bộ hệ thống Client–Server):
+Chỉ cần **Python 3.10+** (100% thư viện chuẩn Python, không cần `pip install` thư viện ngoài):
 
-0. **`0_MO_DEMO_BAO_CAO.bat`** *(Khuyên dùng khi thuyết trình)* — 1-Click tự bật Máy chủ TCP cổng `8080` (nếu chưa chạy) và mở ngay đủ 3 giao diện: **Server Console** (`/server`), **Web Client PC** (`/`) và **Mobile Client** (`/mobile/`).
-1. **`run_server.bat`** — Chỉ khởi động Máy chủ TCP Socket đa luồng tại cổng **`8080`** (tự hiển thị địa chỉ Server Console, Web Client PC và Mobile PWA qua Wi-Fi/LAN).
-2. **`2_CHAY_CLIENT_CONSOLE.bat`** — Chạy Python TCP Socket Console Client (đo độ trễ mạng **RTT** từng request, đầy đủ 9 chức năng FEFO, tồn kho, cảnh báo, xuất dùng, đổi ngày, Audit Log, gợi ý món ăn, đi chợ 3 quầy, Quick Reset).
-3. **`4_KIEM_THU_TRANH_CHAP.bat`** — Chạy kịch bản Stress Test tranh chấp **20 luồng Client TCP đồng thời** (`threading.Barrier(20)`) chứng minh chống Race Condition & chống âm kho 100%.
-4. **`5_CHAY_UNIT_TEST_KIEN_TRUC.bat`** — Chạy bộ **17 bài kiểm thử tự động** xác minh kiến trúc 4 tầng, CSDL, Model, API, Static Web và Quick Reset.
-5. **`MO_FIREWALL_LAN_8080.bat`** *(Chạy 1 lần với quyền Admin nếu điện thoại không vào được LAN)* — Mở quy tắc Windows Firewall cho cổng TCP `8080`.
-6. **`9_DUNG_VA_DON_DEP_HE_THONG.bat`** — Dừng toàn bộ tiến trình đang giữ cổng `8080` và dọn sạch cache tạm.
+0. **[`tonghop/0_MO_DEMO_BAO_CAO.bat`](./tonghop/0_MO_DEMO_BAO_CAO.bat)** *(Khuyên dùng khi thuyết trình)* — Tự động bật Máy chủ TCP cổng `8080` (nếu chưa chạy) và mở đủ 3 giao diện: **Server Console** (`/server`), **Web Client PC** (`/`) và **Mobile Client** (`/mobile/`).
+1. **[`tonghop/run_server.bat`](./tonghop/run_server.bat)** — Khởi động Máy chủ TCP Socket đa luồng tại cổng **`8080`** (hiển thị URL LAN/Wi-Fi cho PC và điện thoại).
+2. **[`tonghop/2_CHAY_CLIENT_CONSOLE.bat`](./tonghop/2_CHAY_CLIENT_CONSOLE.bat)** — Chạy Python TCP Socket Console Client (đo độ trễ **RTT** từng request).
+3. **[`tonghop/4_KIEM_THU_TRANH_CHAP.bat`](./tonghop/4_KIEM_THU_TRANH_CHAP.bat)** — Chạy Stress Test tranh chấp **20 luồng Client TCP đồng thời** (`threading.Barrier(20)`) chứng minh chống Race Condition & âm kho.
+4. **[`tonghop/5_CHAY_UNIT_TEST_KIEN_TRUC.bat`](./tonghop/5_CHAY_UNIT_TEST_KIEN_TRUC.bat)** — Chạy bộ kiểm thử tự động kiến trúc 4 tầng, CSDL, Model OOP và API.
+5. **[`tonghop/MO_FIREWALL_LAN_8080.bat`](./tonghop/MO_FIREWALL_LAN_8080.bat)** *(Chạy với quyền Admin nếu điện thoại không vào được LAN)* — Mở Windows Firewall cho cổng TCP `8080`.
+6. **[`tonghop/9_DUNG_VA_DON_DEP_HE_THONG.bat`](./tonghop/9_DUNG_VA_DON_DEP_HE_THONG.bat)** — Dừng toàn bộ tiến trình đang giữ cổng `8080` và dọn cache tạm.
 
-### Hoặc chạy bằng Terminal
+### Chạy bằng Terminal (từ thư mục `tonghop/`)
 
 ```powershell
+cd tonghop
+
 # 1. Khởi động Máy chủ TCP Socket (cổng 8080)
 python server/tcp_server.py
 
-# 2. Mở Web Client trên trình duyệt: http://localhost:8080/
+# 2. Mở Web / Mobile trên trình duyệt:
+#    - Desktop Server Console: http://localhost:8080/
+#    - Mobile Web / PWA:       http://localhost:8080/mobile/
 
-# 3. Chạy Console Client (hỗ trợ kết nối máy chủ trong mạng LAN qua --host)
+# 3. Chạy Console Client (hỗ trợ kết nối LAN qua --host)
 python client/tcp_client.py
 python client/tcp_client.py --host 192.168.1.10 --port 8080
 
@@ -39,47 +43,65 @@ python -m unittest tests/test_architecture_and_models.py -v
 
 ---
 
+## 📱 Ứng Dụng Đa Nền Tảng & Triển Khai Cloud
+
+- **Android Mobile App (`tonghop/android-app/`)**:
+  - Tệp cài đặt sẵn: [`tonghop/android-app/FEFO-Mobile.apk`](./tonghop/android-app/FEFO-Mobile.apk).
+  - Hỗ trợ kết nối Server LAN hoặc Render HTTPS, chụp ảnh/chọn hóa đơn gửi lên `POST /api/ai/scan`, thông báo nhắc hạn dùng (`ExpiryCheckReceiver`).
+- **Desktop Windows Wrapper (`tonghop/desktop-exe/`)**:
+  - [`server_desktop_app.py`](./tonghop/desktop-exe/server_desktop_app.py) & [`client_desktop_app.py`](./tonghop/desktop-exe/client_desktop_app.py) đóng gói giao diện Server/Client riêng biệt cho Windows.
+- **Triển Khai Cloud (Render.com + Turso SQLite)**:
+  - Cấu hình sẵn tại [`render.yaml`](./render.yaml) (`rootDir: tonghop`, `startCommand: python server/tcp_server.py`, `healthCheckPath: /api/status`).
+  - Hỗ trợ biến môi trường `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` (Hrana HTTP v2 thuần Python) và `GEMINI_API_KEY` (cho `/api/ai/scan`).
+
+---
+
 ## 🏗️ Kiến Trúc & Cấu Trúc Thư Mục
 
-Hệ thống Backend tuân thủ nghiêm ngặt **kiến trúc 4 tầng tách biệt**:
-`Client (Web / Console / Stress Test)` ⇄ `server/tcp_server.py (Controller & SSE)` → `server/core_services.py (Service Facade)` → `server/models/* (Domain Models OOP)` → `server/database.py (SQLite WAL + RLock)`
+Backend tuân thủ **kiến trúc 4 tầng tách biệt**:  
+`Client (Web / Mobile / Console / APK)` ⇄ `server/tcp_server.py (Controller & SSE)` → `server/core_services.py (Service Facade)` → `server/models/* (Domain Models OOP)` → `server/database.py (SQLite WAL + RLock / Turso Hrana)`
 
 ```text
 Quan_ly_Thuc_Pham/
-├── 0_MO_DEMO_BAO_CAO.bat           # 1-Click bật Server + mở Server Console, Web Client & Mobile
-├── run_server.bat                  # Chỉ khởi động Máy chủ TCP Socket (Port 8080)
-├── 2_CHAY_CLIENT_CONSOLE.bat       # 1-Click chạy Python Console Client (đo RTT)
-├── 4_KIEM_THU_TRANH_CHAP.bat       # 1-Click chạy Stress Test 20 luồng đồng thời
-├── 5_CHAY_UNIT_TEST_KIEN_TRUC.bat  # 1-Click chạy 17 Unit Test kiến trúc & Model
-├── MO_FIREWALL_LAN_8080.bat        # Mở Firewall cổng 8080 cho điện thoại LAN (Admin)
-├── 9_DUNG_VA_DON_DEP_HE_THONG.bat  # Dừng sạch toàn bộ tiến trình & dọn cache tạm
-│
-├── server/                         # BACKEND PYTHON THUẦN (CHỈ DÙNG THƯ VIỆN CHUẨN)
-│   ├── tcp_server.py               # TCP Socket Server đa luồng, HTTP/1.1, Static Web, 18 APIs & SSE
-│   ├── core_services.py            # Lớp Service Facade điều phối nghiệp vụ (không raw SQL)
-│   ├── database.py                 # Quản lý SQLite WAL, RLock, ACID Transaction, Snapshot & Quick Reset
-│   └── models/                     # Lớp Domain Models OOP
-│       ├── system_config_model.py  # Cấu hình hệ thống, ngày giả lập, Snapshot & Quick Reset
-│       ├── catalog_model.py        # Danh mục loại, đơn vị, vị trí & đếm tham chiếu
-│       ├── food_inventory_model.py # Động cơ FEFO 3 tầng + FIFO, Cảnh báo kép, Đi chợ 3 quầy, CRUD & Audit
-│       └── recipe_model.py         # Gợi ý món ăn Match Score (+30% cứu đồ cận hạn, bỏ qua gia vị cơ bản)
-│
-├── database/                       # CƠ SỞ DỮ LIỆU SQLITE 3NF
-│   ├── schema.sql                  # 8 bảng (6 bảng 3NF + 2 bảng cấu hình/công thức), 5 Index, 2 View, CHECK >= 0
-│   └── seed_data.sql               # Dữ liệu mẫu khởi tạo đầy đủ
-│
-├── client/                         # ỨNG DỤNG CLIENT KẾT NỐI CỔNG 8080 THẬT
-│   ├── index.html                  # Giao diện Web quản lý thực phẩm, FEFO, Đi chợ 3 quầy, Quick Reset
-│   ├── app.js                      # Kết nối REST API & Realtime SSE (/api/events) tự cập nhật không cần F5
-│   ├── style.css                   # Giao diện chuẩn Responsive
-│   └── tcp_client.py               # Client Console TCP Socket thuần + đo RTT
-│
-├── tests/                          # KIỂM THỬ TỰ ĐỘNG
-│   ├── test_architecture_and_models.py  # 16 bài test kiến trúc 4 tầng, CSDL, Models, API & Static guard
-│   └── stress_test_concurrency.py       # Kiểm thử tranh chấp đa luồng 20 Clients (Barrier(20))
-│
-├── giaodiendukien/                 # UI/UX Prototype React + Vite + TypeScript (Desktop Server & Mobile Client)
-└── Documents/                      # Báo cáo đồ án, Bộ 7 tài liệu công việc, Sơ đồ SSE & Thiết kế Figma
+├── README.md                              # Tài liệu tổng quan dự án (file này)
+├── .gitignore                             # Quy tắc bỏ qua cache Python, node_modules, *.db runtime
+├── render.yaml                            # Cấu hình deploy tự động lên Render.com
+└── tonghop/                               # Gói tích hợp hoàn chỉnh toàn hệ thống
+    ├── 0_MO_DEMO_BAO_CAO.bat              # 1-Click bật Server + mở các giao diện demo
+    ├── run_server.bat                     # Khởi động TCP Socket Server (Port 8080)
+    ├── 2_CHAY_CLIENT_CONSOLE.bat          # Chạy Console Client (đo RTT)
+    ├── 4_KIEM_THU_TRANH_CHAP.bat          # Stress Test 20 luồng đồng thời
+    ├── 5_CHAY_UNIT_TEST_KIEN_TRUC.bat     # Chạy Unit Test kiến trúc & Model
+    ├── MO_FIREWALL_LAN_8080.bat           # Mở Firewall cổng 8080 cho LAN
+    ├── 9_DUNG_VA_DON_DEP_HE_THONG.bat     # Dừng tiến trình & dọn dẹp hệ thống
+    ├── requirements.txt                   # Không yêu cầu thư viện pip ngoài
+    │
+    ├── server/                            # BACKEND PYTHON THUẦN
+    │   ├── tcp_server.py                  # TCP Socket Server đa luồng, HTTP/1.1, Static Web, APIs & SSE
+    │   ├── core_services.py               # Service Facade điều phối nghiệp vụ
+    │   ├── database.py                    # SQLite WAL, RLock, ACID, Snapshot, Quick Reset & Turso Hrana
+    │   ├── ai_vision.py                   # Dịch vụ nhận diện ảnh/hóa đơn thực phẩm qua Gemini Vision
+    │   └── models/                        # Domain Models OOP
+    │       ├── system_config_model.py     # Cấu hình hệ thống, ngày giả lập, Snapshot & Quick Reset
+    │       ├── catalog_model.py           # Quản lý danh mục loại, đơn vị, vị trí bảo quản
+    │       ├── food_inventory_model.py    # FEFO 3 cấp + FIFO, Cảnh báo 4 cấp, Đi chợ 3 quầy, Audit Log
+    │       └── recipe_model.py            # Gợi ý món ăn Match Score (+30% cận hạn, bỏ qua gia vị cơ bản)
+    │
+    ├── database/                          # CƠ SỞ DỮ LIỆU SQLITE 3NF
+    │   ├── schema.sql                     # 8 bảng (6 bảng 3NF + cấu hình/công thức), 5 Index, 2 View
+    │   └── seed_data.sql                  # Dữ liệu mẫu khởi tạo
+    │
+    ├── client/                            # GIAO DIỆN WEB/PWA ĐÃ BUILD & CONSOLE CLIENT
+    │   ├── index.html & assets/           # Web Desktop Server Console (build từ React/Vite)
+    │   ├── mobile/                        # Web Mobile Client / PWA (build từ React/Vite)
+    │   ├── manifest.webmanifest           # Cấu hình PWA cài đặt trên điện thoại
+    │   └── tcp_client.py                  # Client Console TCP Socket thuần + đo RTT
+    │
+    ├── android-app/                       # Mã nguồn Android (Java/Gradle) & FEFO-Mobile.apk
+    ├── desktop-exe/                       # Ứng dụng Desktop Windows (server_desktop_app.py, client_desktop_app.py)
+    ├── giaodiendukien/                    # Mã nguồn gốc React + Vite + TypeScript (Desktop, Mobile, Shared-Sim)
+    ├── tests/                             # Kiểm thử tự động (test_architecture_and_models.py, stress_test_concurrency.py)
+    └── Documents/                         # Báo cáo đồ án, Bộ 7 tài liệu công việc, Sơ đồ SSE & Thiết kế Figma
 ```
 
 ---
@@ -88,29 +110,33 @@ Quan_ly_Thuc_Pham/
 
 | Method | Endpoint | Chức năng |
 |---|---|---|
-| `GET` | `/`, `/app.js`, `/style.css` | Phục vụ giao diện Web Client trực tiếp từ thư mục `client/` |
-| `GET` | `/api/events` | Kênh **Realtime Server-Sent Events (SSE)** đồng bộ tức thời mọi thiết bị |
-| `GET` | `/api/status` | Kiểm tra sức khỏe Server, ngày giả lập & ngưỡng cảnh báo |
-| `GET` | `/api/catalogs` | Lấy toàn bộ danh mục (loại, đơn vị, vị trí, danh sách thực phẩm) |
-| `GET` | `/api/fefo` | Xếp hạng ưu tiên tiêu thụ FEFO (3 mức ưu tiên + hòa hạn FIFO/tồn thấp) |
-| `GET` | `/api/inventory` | Danh sách tồn kho thực tế (hỗ trợ lọc tìm kiếm, danh mục, vị trí) |
-| `GET` | `/api/alerts` | Cảnh báo kép: Đã hết hạn, Sắp hết hạn (≤ ngưỡng), Chạm ngưỡng tồn kho |
+| `GET` | `/`, `/mobile/` | Phục vụ giao diện Web Desktop Server & Mobile PWA từ `tonghop/client/` |
+| `GET` | `/api/events` | Kênh **Realtime SSE** đồng bộ tức thời (`data_version`, `server_trace`, sự kiện kho) |
+| `GET` | `/api/sync-state` | Kiểm tra trạng thái đồng bộ & `data_version` để tự động đối soát (auto-reconcile) |
+| `GET` | `/api/status` | Kiểm tra sức khỏe Server, ngày giả lập, danh sách client đang kết nối |
+| `GET` | `/api/catalogs` | Lấy danh mục ngành hàng, đơn vị tính, vị trí bảo quản, thực phẩm |
+| `GET` | `/api/fefo` | Xếp hạng ưu tiên tiêu thụ FEFO (3 cấp + hòa hạn FIFO/tồn thấp) |
+| `GET` | `/api/inventory` | Danh sách tồn kho thực tế (hỗ trợ tìm kiếm, lọc danh mục, vị trí) |
+| `GET` | `/api/alerts` | Cảnh báo 4 cấp: Hết hạn, Cận hạn (`⏳`), An toàn, Cạn kho (`min_threshold`) |
 | `GET` | `/api/shopping-list` | Danh sách đi chợ thông minh gom theo **3 quầy siêu thị** |
 | `GET` | `/api/recipes` & `/api/recipes/suggest` | Danh sách công thức & Gợi ý món ăn theo **Match Score (+30% cận hạn)** |
 | `GET` | `/api/audit-log` | Nhật ký biến động kho bất biến (Audit Trail) |
-| `POST` | `/api/food/add` | Nhập mới lô thực phẩm (hỗ trợ cả `food_id` có sẵn hoặc tạo mới theo `food_name`) |
+| `POST` | `/api/food/add` | Nhập mới lô thực phẩm |
 | `POST` | `/api/food/update` | Cập nhật thông tin lô thực phẩm (vị trí, HSD, ngưỡng, ghi chú) |
 | `POST` | `/api/food/use` | Xuất dùng thực phẩm nguyên tử (ACID + `RLock`, chống âm kho) |
 | `POST` | `/api/food/adjust` | Điều chỉnh / kiểm kê lại số lượng tồn |
 | `POST` | `/api/food/delete` | Xóa mềm / tiêu hủy lô hết hạn (bảo toàn Audit Trail) |
-| `POST` | `/api/simulation/date` | Đổi ngày giả lập hệ thống để kiểm thử nhảy hạn tức thời |
-| `POST` | `/api/system/snapshot` | Tạo bản sao lưu CSDL an toàn qua SQLite Online Backup API |
-| `POST` | `/api/system/reset` | **Khôi phục dữ liệu mẫu 1 chạm (Quick Reset)** phục vụ demo |
+| `POST` | `/api/ai/scan` | Phân tích ảnh thực phẩm / hóa đơn bằng Gemini Vision |
+| `POST` | `/api/catalogs/{category\|unit\|location}/{save\|delete}` | Thêm / sửa / xóa danh mục loại, đơn vị, vị trí |
+| `POST` | `/api/recipes/{save\|delete}` | Thêm / sửa / xóa công thức món ăn |
+| `POST` | `/api/simulation/date` | Đổi ngày giả lập hệ thống để kiểm thử nhảy hạn |
+| `POST` | `/api/system/config`, `/api/system/runtime-control`, `/api/system/disconnect-client` | Cấu hình hệ thống, điều khiển mô phỏng & ngắt kết nối client |
+| `POST` | `/api/system/snapshot` & `/api/system/reset` | Sao lưu CSDL (Online Backup API) & Khôi phục dữ liệu mẫu (**Quick Reset**) |
 
 ---
 
-## 🎨 Giao Diện Dự Kiến Prototype (`giaodiendukien/`) & Thiết Kế Figma (`Documents/figma/`)
+## 🎨 Giao Diện Mã Nguồn (`tonghop/giaodiendukien/`) & Thiết Kế Figma (`tonghop/Documents/figma/`)
 
-- **UI Prototype React + Vite + TypeScript**: Xem hướng dẫn chi tiết tại [`giaodiendukien/README.md`](./giaodiendukien/README.md) (chạy bằng `0_CAI_DAT_LAN_DAU (RUN_FIRST).bat` và `3_MO_CA_HAI_GIAO_DIEN.bat`).
-- **Figma & Wireframes**: Lưu tại [`Documents/figma/`](./Documents/figma/) (file `.fig`, bộ SVG và trình xem [`figma_canvas_viewer.html`](./Documents/figma/figma_canvas_viewer.html)).
-- **Báo cáo & Hồ sơ công việc**: Lưu tại [`Documents/`](./Documents/) (`Bao_Cao_Phan_Tich_He_Thong_Quan_Ly_Thuc_Pham_FEFO.docx` và `TaiLieuCongViec/`).
+- **Mã nguồn Frontend React + Vite + TypeScript**: Xem hướng dẫn chi tiết tại [`tonghop/giaodiendukien/README.md`](./tonghop/giaodiendukien/README.md).
+- **Figma & Wireframes**: Lưu tại [`tonghop/Documents/figma/`](./tonghop/Documents/figma/) (gồm file `.fig`, bộ vector SVG và trình xem [`figma_canvas_viewer.html`](./tonghop/Documents/figma/figma_canvas_viewer.html)).
+- **Báo cáo & Hồ sơ công việc**: Lưu tại [`tonghop/Documents/`](./tonghop/Documents/) (`Bao_Cao_Phan_Tich_He_Thong_Quan_Ly_Thuc_Pham_FEFO.docx`, `TaiLieuCongViec/`, `diagrams/`).
