@@ -5,12 +5,13 @@
    Zero violet/purple tokens. >=44px touch targets. WCAG AA verified.
    ========================================================================== */
 
-@import url('https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:wght@400;500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:wght@400;500;600&family=Playfair+Display:wght@600;700&display=swap');
 
 :root {
   color-scheme: light;
 
-  /* ── 1. TYPOGRAPHY (Strictly 2 Font Families) ── */
+  /* ── 1. TYPOGRAPHY (Editorial Serif Display + Crisp Sans + Mono) ── */
+  --font-display: 'Playfair Display', Georgia, 'Times New Roman', serif;
   --font-sans: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', 'SF Mono', Consolas, ui-monospace, monospace;
 
@@ -32,33 +33,40 @@
   --weight-semibold: 600;
   --weight-bold:     700;
 
-  /* ── 2. SURFACES (Warm Pantry Stone) ── */
-  --bg-canvas:         #FAF9F6; /* Warm Pantry Stone */
-  --bg-frame-backdrop: #EAE8E3; /* Preview shell backdrop on wide viewports */
-  --bg-surface:        #FFFFFF; /* Food Cards, Bottom Nav, Top Bar, Bottom Sheets */
-  --bg-subtle:         #F4F2EC; /* Search well, stepper well, segmented track */
-  --bg-hover:          #EDEBE4;
-  --bg-selected:       #E6F4F1; /* Selected location/filter chip */
+  /* ── 2. SURFACES (Maison Warm Ivory Porcelain) ── */
+  --bg-canvas:         #F6F2E9; /* Warm Ivory Silk */
+  --bg-frame-backdrop: #E5DEC9; /* Champagne Linen Backdrop */
+  --bg-surface:        #FFFEFB; /* Porcelain White */
+  --bg-subtle:         #F2ECE0; /* Soft Travertine */
+  --bg-hover:          #EAE2D3;
+  --bg-selected:       #E7F4F0; /* Botanical Velvet Selection */
+
+  /* Brushed Champagne Gold Accents */
+  --gold-light:        #F5E1A8;
+  --gold-base:         #C99F49;
+  --gold-deep:         #9A7225;
+  --gold-tint:         #FBF5E6;
+  --gold-border:       rgba(201, 159, 73, 0.36);
 
   /* ── 3. TEXT INK ── */
-  --text-primary:   #1C1917; /* 16.61:1 on #FAF9F6, 17.49:1 on #FFFFFF */
-  --text-secondary: #44403C; /* 9.76:1 on #FAF9F6 */
-  --text-muted:     #57534E; /* 7.25:1 on #FAF9F6, 7.63:1 on #FFFFFF */
-  --text-inverse:   #FFFFFF;
+  --text-primary:   #132220;
+  --text-secondary: #344744;
+  --text-muted:     #5C6C68;
+  --text-inverse:   #FFFEFA;
 
   /* ── 4. BORDERS ── */
-  --border-hairline: #E7E5E4;
-  --border-strong:   #D6D3D1;
-  --border-focus:    #0F766E;
+  --border-hairline: #E6DFCE;
+  --border-strong:   #D2C6AC;
+  --border-focus:    #0C5950;
 
-  /* ── 5. PRIMARY BRAND ACCENT (Botanical Deep Teal — Zero Violet/Purple) ── */
-  --accent:             #0F766E; /* 5.20:1 on #FAF9F6, 5.47:1 on #FFFFFF */
-  --accent-hover:       #115E59; /* 7.58:1 */
-  --accent-active:      #134E4A;
-  --accent-tint:        #F0FDFA;
-  --accent-tint-strong: #CCFBF1;
-  --accent-border:      #99F6E4;
-  --focus-ring:         0 0 0 2px #FFFFFF, 0 0 0 4px #0F766E;
+  /* ── 5. PRIMARY BRAND ACCENT (Regal Emerald + Champagne Gold) ── */
+  --accent:             #0C5950;
+  --accent-hover:       #09453E;
+  --accent-active:      #073530;
+  --accent-tint:        #EDF7F4;
+  --accent-tint-strong: #D2EDE6;
+  --accent-border:      #97D5C6;
+  --focus-ring:         0 0 0 2px #FFFEFB, 0 0 0 4px #C99F49;
 
   /* ── 6. SEMANTIC STATUS & CONTEXTUAL BANNER TOKENS ── */
   --status-fresh-ink:    #166534;

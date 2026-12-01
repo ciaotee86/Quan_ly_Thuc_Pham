@@ -4,13 +4,16 @@ import {
   AlertOctagon,
   AlertTriangle,
   ArrowUpRight,
+  ChefHat,
   Database,
   Flame,
   Package,
   Play,
+  Plus,
   QrCode,
   Radio,
   Smartphone,
+  Sparkles,
   Square,
   Terminal,
   Trash2,
@@ -35,6 +38,7 @@ import {
   getPriorityBadgeClass,
 } from '../domain/pantry-formatters';
 import { AnalyticsCharts } from '../components/AnalyticsCharts';
+import { BrandLogo } from '../components/BrandLogo';
 import { PairingQrCode } from '../components/PairingQrCode';
 
 interface DashboardServerScreenProps {
@@ -558,17 +562,63 @@ export function DashboardServerScreen({
 
   return (
     <div className="screen-stack" data-testid="dsk-screen-DSK-01">
-      {/* Screen Header & Date Range Toolbar */}
-      <div className="screen-header-bar">
+      {/* Luxury Welcome Hero Banner */}
+      <section className="lux-hero-banner" aria-label="Chào mừng đến Maison FEFO">
+        <div className="lux-hero-left">
+          <BrandLogo size={50} />
+          <div>
+            <div className="lux-hero-eyebrow">
+              <Sparkles size={12} />
+              <span>Maison FEFO · Kho Bếp Gia Đình</span>
+            </div>
+            <h1 className="lux-hero-title">
+              {isWebClient
+                ? 'Không gian Quản lý Thực phẩm Gia đình'
+                : 'Tổng quan Kho Thực phẩm & Giám sát Server'}
+            </h1>
+            <p className="lux-hero-desc">
+              Theo dõi hạn sử dụng ưu tiên FEFO, tự động đề xuất hơn 110 món ăn gia đình Việt Nam
+              và đồng bộ tức thì giữa máy tính &amp; điện thoại. Mốc hiệu lực:{' '}
+              <strong className="mono-num" style={{ color: '#F5E1A8' }}>
+                {status.effective_date}
+              </strong>{' '}
+              · Cảnh báo trước{' '}
+              <strong className="mono-num" style={{ color: '#F5E1A8' }}>
+                {status.system_config.warning_days_threshold} ngày
+              </strong>
+              .
+            </p>
+          </div>
+        </div>
+        <div className="lux-hero-actions">
+          <button
+            type="button"
+            className="btn-lux-gold"
+            onClick={onOpenAddFood}
+            disabled={!dbHealthy}
+          >
+            <Plus size={15} />
+            <span>Nhập thực phẩm</span>
+          </button>
+          <button
+            type="button"
+            className="btn-lux-outline"
+            onClick={() => onNavigate('DSK-02')}
+          >
+            <ChefHat size={15} />
+            <span>FEFO &amp; Gợi ý món</span>
+          </button>
+        </div>
+      </section>
+
+      {/* Date Range Toolbar */}
+      <div className="screen-header-bar" style={{ marginBottom: 4 }}>
         <div>
-          <h1 className="t-view-title">
-            {isWebClient
-              ? 'Tổng quan Kho Thực phẩm Gia đình'
-              : 'Tổng quan Kho Thực phẩm & Giám sát Server'}
-          </h1>
+          <h2 className="t-card-title" style={{ fontSize: 15 }}>
+            Chỉ số Tổng quan &amp; Biểu đồ Tiêu thụ
+          </h2>
           <p className="t-meta">
-            Mốc thời gian hiệu lực: <strong className="mono-num">{status.effective_date}</strong> ·
-            Ngưỡng cảnh báo: <strong className="mono-num">{status.system_config.warning_days_threshold}</strong> ngày
+            Cập nhật trực tiếp từ CSDL trung tâm · {stats?.kpi.active_lot_count ?? 0} lô đang lưu trữ
           </p>
         </div>
 

@@ -1,0 +1,290 @@
+/* ==========================================================================
+   MAISON FEFO — LUXURY CULINARY THEME (Mobile Web & Android APK)
+   Palette: Deep Emerald Velvet + Brushed Champagne Gold on Warm Ivory Porcelain
+   Typography: Playfair Display (Headings) + Be Vietnam Pro + JetBrains Mono
+   ========================================================================== */
+
+body {
+  background-color: var(--bg-frame-backdrop);
+  color: var(--text-primary);
+}
+
+.mob-phone-frame {
+  background:
+    radial-gradient(360px 220px at 100% 0%, rgba(201, 159, 73, 0.1), transparent 62%),
+    var(--bg-canvas);
+}
+
+/* ── 1. PORCELAIN TOP BAR WITH BRAND CREST ── */
+.mob-topbar {
+  background: rgba(255, 254, 251, 0.92);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid rgba(201, 159, 73, 0.28);
+  box-shadow: 0 2px 12px rgba(19, 34, 32, 0.04);
+}
+
+.mob-topbar-title {
+  font-family: var(--font-display);
+  font-size: 18.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
+
+.mob-proto-tag {
+  background: var(--gold-tint);
+  border-color: rgba(201, 159, 73, 0.34);
+  color: #6B4E17;
+  font-weight: 600;
+}
+
+.mob-date-pill {
+  background: var(--accent-tint);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.mob-conn-pill-online {
+  background: linear-gradient(135deg, #0E5E54 0%, #083C36 100%);
+  color: #F8E8B9;
+  border-color: rgba(214, 174, 91, 0.48);
+}
+
+.mob-conn-pill-online .mob-conn-dot {
+  background-color: #4ADE80;
+  box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.25);
+}
+
+/* ── 2. LUXURY EMERALD-VELVET HOME HERO CARD ── */
+.mob-lux-hero {
+  position: relative;
+  overflow: hidden;
+  border-radius: 20px;
+  padding: 16px 17px;
+  background:
+    radial-gradient(240px 140px at 96% 8%, rgba(235, 208, 138, 0.25), transparent 64%),
+    radial-gradient(200px 140px at 8% 100%, rgba(45, 212, 191, 0.14), transparent 60%),
+    linear-gradient(135deg, #072622 0%, #0D3F39 58%, #07201D 100%);
+  border: 1px solid rgba(214, 174, 91, 0.44);
+  box-shadow: 0 14px 30px -12px rgba(7, 38, 34, 0.46);
+  color: #FCF7E8;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mob-lux-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mob-lux-hero-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.mob-lux-hero-eyebrow {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #F2D894;
+}
+
+.mob-lux-hero-title {
+  margin: 2px 0 0;
+  font-family: var(--font-display);
+  font-size: 19px;
+  line-height: 1.22;
+  color: #FFFEFA;
+}
+
+.mob-lux-hero-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.mob-lux-stat-box {
+  padding: 8px 9px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(235, 208, 138, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mob-lux-stat-num {
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: #FFFEFA;
+}
+
+.mob-lux-stat-num.is-gold {
+  color: #F5DC9B;
+}
+
+.mob-lux-stat-num.is-coral {
+  color: #FDA4AF;
+}
+
+.mob-lux-stat-label {
+  font-size: 11px;
+  color: #C3DCD6;
+}
+
+.mob-lux-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mob-lux-btn-gold {
+  flex: 1;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 11px;
+  border: 1px solid #EBD08A;
+  background: linear-gradient(135deg, #ECCD80 0%, #C89B42 100%);
+  color: #132220;
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.mob-lux-btn-ghost {
+  flex: 1;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 11px;
+  border: 1px solid rgba(235, 208, 138, 0.4);
+  background: rgba(255, 255, 255, 0.09);
+  color: #FCF7E8;
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+/* ── 3. PORCELAIN CARDS, CHIPS & SECTION HEADERS ── */
+.mob-card,
+.mob-food-card,
+.mob-recipe-card,
+.mob-kpi-card {
+  background: var(--bg-surface);
+  border: 1px solid rgba(201, 159, 73, 0.24);
+  border-radius: 16px;
+  box-shadow: 0 3px 12px rgba(19, 34, 32, 0.045);
+}
+
+.mob-chip-active,
+.mob-chip.is-active {
+  background: linear-gradient(135deg, #0D6157 0%, #09453E 100%);
+  border-color: #09453E;
+  color: #FFFEFA;
+  box-shadow: 0 4px 12px rgba(12, 89, 80, 0.22);
+}
+
+/* ── 4. FLOATING FROSTED-GLASS BOTTOM DOCK & GOLD-RIMMED FAB ── */
+.mob-bottom-nav {
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(10px + var(--safe-bottom));
+  width: calc(100% - 22px);
+  max-width: calc(var(--phone-max-w) - 22px);
+  border-radius: 22px;
+  background: rgba(255, 254, 251, 0.92);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(201, 159, 73, 0.34);
+  box-shadow: 0 12px 32px rgba(13, 44, 40, 0.16);
+  padding: 4px 6px;
+  min-height: 62px;
+}
+
+.mob-nav-tab {
+  border-radius: 16px;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.mob-nav-tab.is-active {
+  background: linear-gradient(135deg, rgba(12, 89, 80, 0.12) 0%, rgba(201, 159, 73, 0.16) 100%);
+  color: var(--accent);
+}
+
+.mob-fab-btn {
+  background: linear-gradient(135deg, #0E6359 0%, #073832 100%);
+  border: 1.5px solid rgba(235, 208, 138, 0.68);
+  color: #FCF7E8;
+  box-shadow: 0 10px 26px rgba(7, 56, 50, 0.38);
+  bottom: calc(var(--bottomnav-h) + var(--safe-bottom) + 22px);
+}
+
+.mob-fab-menu-item {
+  border: 1px solid rgba(201, 159, 73, 0.34);
+  background: var(--bg-surface);
+  box-shadow: 0 10px 24px rgba(19, 34, 32, 0.16);
+}
+
+/* ── 5. MOBILE RECIPE SEARCH & SUBTLE AI CARD ── */
+.mob-recipe-search-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  min-height: 44px;
+  border-radius: 13px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.mob-recipe-search-box input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  outline: none;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.mob-ai-recipe-box {
+  padding: 13px 14px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #FBF6E9 0%, #F4ECDA 100%);
+  border: 1px solid rgba(201, 159, 73, 0.44);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mob-ai-recipe-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mob-ai-recipe-card {
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: #FFFEFB;
+  border: 1px solid rgba(201, 159, 73, 0.3);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

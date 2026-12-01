@@ -13,7 +13,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Union
 
-from server.ai_vision import analyze_food_image, is_ai_vision_configured
+from server.ai_vision import analyze_food_image, is_ai_vision_configured, suggest_recipes_with_ai
 from server.models import (
     CatalogModel,
     FoodInventoryModel,
@@ -407,4 +407,18 @@ def scan_food_image(
         file_name=file_name,
         catalogs=catalogs,
         effective_date=ref_date,
+    )
+
+
+def suggest_ai_recipes(
+    focus_food_name: str = "",
+    system_date: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Optional secondary helper: ask Server-side Gemini AI for 4 extra dishes from current pantry."""
+    ref_date = system_date or _config_model.get_simulation_date()
+    inv = _inventory_model.get_inventory(system_date=ref_date)
+    return suggest_recipes_with_ai(
+        inventory_items=inv,
+        effective_date=ref_date,
+        focus_food_name=focus_food_name or "",
     )

@@ -346,3 +346,185 @@ def analyze_food_image(
             "suggested_location_id": loc_id,
         },
     }
+
+
+def _call_gemini_text_rest(
+    api_key: str,
+    model: str,
+    prompt: str,
+    timeout: float = 16.0,
+) -> Dict[str, Any]:
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    body = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"responseMimeType": "application/json"},
+    }
+    encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=encoded,
+        method="POST",
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "x-goog-api-key": api_key,
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def suggest_recipes_with_ai(
+    *,
+    inventory_items: List[Dict[str, Any]],
+    effective_date: str = "",
+    focus_food_name: str = "",
+) -> Dict[str, Any]:
+    """Generate 4 concise Vietnamese family recipes prioritizing expiring pantry items."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return {
+            "ok": False,
+            "configured": False,
+            "recipes": [],
+            "error_message": "Server chưa cấu hình GEMINI_API_KEY cho tính năng gợi ý món bằng AI.",
+        }
+
+    active_items = [
+        it
+        for it in inventory_items
+        if float(it.get("current_quantity") or 0) > 0
+        and str(it.get("status") or "").upper() not in ("DISCARDED", "CONSUMED", "ĐÃ HỦY", "ĐÃ HẾT")
+        and int(it.get("days_remaining") if it.get("days_remaining") is not None else 99) >= 0
+    ]
+    active_items.sort(key=lambda x: int(x.get("days_remaining") if x.get("days_remaining") is not None else 99))
+    pantry_lines = [
+        f"- {it.get('food_name')} ({it.get('current_quantity')} {it.get('unit_name', '')}, còn {it.get('days_remaining', '?')} ngày)"
+        for it in active_items[:28]
+    ]
+    if not pantry_lines:
+        return {
+            "ok": False,
+            "configured": True,
+            "recipes": [],
+            "error_message": "Kho hiện chưa có thực phẩm còn hạn để AI gợi ý món ăn.",
+        }
+
+    focus_clause = (
+        f"Ưu tiên đặc biệt các món dùng nguyên liệu: {focus_food_name}.\n"
+        if focus_food_name.strip()
+        else ""
+    )
+    prompt = (
+        "Bạn là đầu bếp gia đình Việt Nam. Dựa trên danh sách thực phẩm đang có trong tủ lạnh "
+        "(xếp theo thứ tự sắp hết hạn FEFO ở đầu danh sách):\n"
+        + "\n".join(pantry_lines)
+        + f"\nNgày hiện tại: {effective_date or datetime.now().strftime('%Y-%m-%d')}.\n"
+        + focus_clause
+        + "Hãy gợi ý đúng 4 món ăn gia đình Việt Nam dễ nấu, tận dụng tối đa các thực phẩm sắp hết hạn trên.\n"
+        + "Trả về DUY NHẤT 1 JSON object theo mẫu:\n"
+        + "{\n"
+        + '  "recipes": [\n'
+        + "    {\n"
+        + '      "recipe_name": "Tên món ăn tiếng Việt",\n'
+        + '      "cook_time_minutes": 20,\n'
+        + '      "servings": 4,\n'
+        + '      "used_pantry_items": ["Tên thực phẩm có sẵn trong kho"],\n'
+        + '      "extra_needed": ["Gia vị/nguyên liệu bổ sung nếu cần"],\n'
+        + '      "priority_hint": "Lý do 1 câu ngắn vì sao món này giúp dùng kịp đồ sắp hết hạn",\n'
+        + '      "steps": ["Bước 1...", "Bước 2...", "Bước 3..."]\n'
+        + "    }\n"
+        + "  ]\n"
+        + "}"
+    )
+
+    env_model = os.environ.get("GEMINI_VISION_MODEL", "").strip()
+    models_to_try: List[str] = [env_model] if env_model else []
+    for m in _DEFAULT_MODELS:
+        if m not in models_to_try:
+            models_to_try.append(m)
+
+    api_response: Optional[Dict[str, Any]] = None
+    used_model = models_to_try[0]
+    last_err = ""
+    for model in models_to_try:
+        used_model = model
+        try:
+            api_response = _call_gemini_text_rest(api_key, model, prompt)
+            break
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="ignore")[:200]
+            last_err = f"HTTP {exc.code}: {detail}"
+            if exc.code in (400, 404):
+                continue
+            if exc.code == 429:
+                return {
+                    "ok": False,
+                    "configured": True,
+                    "recipes": [],
+                    "error_message": "Gemini AI tạm hết hạn mức miễn phí (429). Bạn vẫn có thể xem hơn 110 món có sẵn.",
+                }
+            break
+        except Exception as exc:
+            last_err = str(exc)
+            break
+
+    if not api_response:
+        return {
+            "ok": False,
+            "configured": True,
+            "recipes": [],
+            "error_message": f"Không thể kết nối Gemini AI ({last_err or 'lỗi mạng'}).",
+        }
+
+    candidates = api_response.get("candidates") or []
+    parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
+    raw_text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict)).strip()
+    try:
+        parsed = _extract_json_object(raw_text)
+    except Exception:
+        return {
+            "ok": False,
+            "configured": True,
+            "recipes": [],
+            "error_message": "Phản hồi AI không đúng định dạng. Vui lòng thử lại.",
+        }
+
+    raw_recipes = parsed.get("recipes") if isinstance(parsed.get("recipes"), list) else []
+    cleaned: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw_recipes[:4]):
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("recipe_name") or "").strip()
+        if not name:
+            continue
+        try:
+            cook_mins = max(5, min(180, int(item.get("cook_time_minutes") or 20)))
+        except (TypeError, ValueError):
+            cook_mins = 20
+        try:
+            servings = max(1, min(12, int(item.get("servings") or 4)))
+        except (TypeError, ValueError):
+            servings = 4
+        used_items = [str(x).strip() for x in (item.get("used_pantry_items") or []) if str(x).strip()][:8]
+        extra_items = [str(x).strip() for x in (item.get("extra_needed") or []) if str(x).strip()][:6]
+        steps = [str(x).strip() for x in (item.get("steps") or []) if str(x).strip()][:6]
+        cleaned.append(
+            {
+                "id": f"ai-rec-{idx + 1}",
+                "recipe_name": name[:120],
+                "cook_time_minutes": cook_mins,
+                "servings": servings,
+                "used_pantry_items": used_items,
+                "extra_needed": extra_items,
+                "priority_hint": str(item.get("priority_hint") or "Tận dụng nguyên liệu ưu tiên FEFO trong tủ.").strip()[:220],
+                "steps": steps or ["Sơ chế nguyên liệu và nấu chín vừa khẩu vị gia đình."],
+            }
+        )
+
+    return {
+        "ok": len(cleaned) > 0,
+        "configured": True,
+        "model": used_model,
+        "recipes": cleaned,
+        "error_message": "" if cleaned else "AI chưa tạo được gợi ý phù hợp. Hãy thử lại.",
+    }

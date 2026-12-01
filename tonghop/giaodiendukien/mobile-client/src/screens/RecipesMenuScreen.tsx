@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   ChefHat,
@@ -6,12 +6,17 @@ import {
   ChevronUp,
   Clock,
   Flame,
+  Loader2,
+  Search,
+  Sparkles,
   Users,
 } from 'lucide-react';
-import type {
-  CookRecipeResult,
-  RecipeMatchSuggestion,
-  ServerResponse,
+import {
+  requestAiRecipeSuggestions,
+  type AiSuggestedRecipe,
+  type CookRecipeResult,
+  type RecipeMatchSuggestion,
+  type ServerResponse,
 } from '@food-mgmt/shared-sim';
 import { formatDaysRemainingLabel } from '../domain/food-lot-presentation';
 
@@ -41,9 +46,15 @@ export function RecipesMenuScreen({
   onCookRecipe,
 }: RecipesMenuScreenProps) {
   const [filterMode, setFilterMode] = useState<'all' | 'ready' | 'fefo'>('all');
+  const [searchText, setSearchText] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(12);
   const [expandedRecipeIds, setExpandedRecipeIds] = useState<number[]>([]);
   const [cookingRecipeId, setCookingRecipeId] = useState<number | null>(null);
   const [cookError, setCookError] = useState<string | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiRecipes, setAiRecipes] = useState<AiSuggestedRecipe[]>([]);
+  const [aiModelLabel, setAiModelLabel] = useState('');
 
   const toggleExpand = (recipeId: number) => {
     setExpandedRecipeIds((prev) =>
@@ -51,11 +62,36 @@ export function RecipesMenuScreen({
     );
   };
 
-  const filteredRecipes = recipes.filter((suggestion) => {
-    if (filterMode === 'ready') return suggestion.missing_count === 0;
-    if (filterMode === 'fefo') return suggestion.matched_fefo_count > 0;
-    return true;
-  });
+  const filteredRecipes = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    return recipes.filter((suggestion) => {
+      if (filterMode === 'ready' && suggestion.missing_count > 0) return false;
+      if (filterMode === 'fefo' && suggestion.matched_fefo_count === 0) return false;
+      if (!q) return true;
+      if (suggestion.recipe.recipe_name.toLowerCase().includes(q)) return true;
+      return suggestion.ingredient_statuses.some((ing) =>
+        ing.ingredient_name.toLowerCase().includes(q),
+      );
+    });
+  }, [recipes, filterMode, searchText]);
+
+  const displayedRecipes = filteredRecipes.slice(0, visibleLimit);
+
+  const handleRequestAiRecipes = async () => {
+    setAiLoading(true);
+    setAiError(null);
+    try {
+      const res = await requestAiRecipeSuggestions('');
+      if (res.ok && res.recipes.length > 0) {
+        setAiRecipes(res.recipes);
+        setAiModelLabel(res.model || 'Gemini AI');
+      } else {
+        setAiError(res.error_message || 'Không thể lấy gợi ý món từ AI.');
+      }
+    } finally {
+      setAiLoading(false);
+    }
+  };
 
   const handleCookRecipe = async (suggestion: RecipeMatchSuggestion) => {
     if (isOfflineReadOnly || suggestion.ready_count === 0) return;
@@ -88,6 +124,20 @@ export function RecipesMenuScreen({
           </div>
         )}
 
+        <div className="mob-recipe-search-box">
+          <Search size={16} style={{ color: 'var(--text-muted)', flexShrink: 0 }} aria-hidden="true" />
+          <input
+            type="search"
+            value={searchText}
+            onChange={(e) => {
+              setSearchText(e.target.value);
+              setVisibleLimit(12);
+            }}
+            placeholder={`Tìm trong ${recipes.length} món ăn hoặc nguyên liệu...`}
+            aria-label="Tìm món ăn hoặc nguyên liệu"
+          />
+        </div>
+
         <div className="mob-chip-scroll">
           {(
             [
@@ -100,12 +150,77 @@ export function RecipesMenuScreen({
               key={tab.id}
               type="button"
               className={`mob-chip ${filterMode === tab.id ? 'mob-chip-active' : ''}`}
-              onClick={() => setFilterMode(tab.id)}
+              onClick={() => {
+                setFilterMode(tab.id);
+                setVisibleLimit(12);
+              }}
             >
               {tab.label}
             </button>
           ))}
         </div>
+
+        {/* Subtle Secondary Gemini AI Suggestion Card */}
+        <section className="mob-ai-recipe-box" aria-label="Gợi ý thêm món bằng AI">
+          <div className="mob-ai-recipe-head">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#5E4312', fontWeight: 600, fontSize: 13 }}>
+              <Sparkles size={15} aria-hidden="true" />
+              <span>Gợi ý thêm bằng AI (phụ trợ)</span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ minHeight: 34, padding: '0 12px', fontSize: 12 }}
+              onClick={handleRequestAiRecipes}
+              disabled={aiLoading || isOfflineReadOnly}
+            >
+              {aiLoading ? <Loader2 size={13} className="mob-spin-icon" aria-hidden="true" /> : <Sparkles size={13} aria-hidden="true" />}
+              <span>{aiLoading ? 'Đang tạo...' : aiRecipes.length > 0 ? 'Đổi món' : 'Hỏi AI'}</span>
+            </button>
+          </div>
+          {aiError ? (
+            <p className="t-micro" style={{ color: 'var(--status-expired-ink)', margin: 0 }}>
+              {aiError}
+            </p>
+          ) : null}
+          {aiRecipes.length > 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {aiRecipes.map((rec) => (
+                <div key={rec.id} className="mob-ai-recipe-card">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                    <strong style={{ fontSize: 14 }}>{rec.recipe_name}</strong>
+                    <span className="t-micro mono-num" style={{ whiteSpace: 'nowrap' }}>
+                      {rec.cook_time_minutes}p · {rec.servings} ng
+                    </span>
+                  </div>
+                  <p className="t-micro" style={{ margin: 0 }}>{rec.priority_hint}</p>
+                  {rec.used_pantry_items.length > 0 && (
+                    <div className="t-micro" style={{ color: 'var(--accent)', fontWeight: 500 }}>
+                      Nguyên liệu có sẵn: {rec.used_pantry_items.join(', ')}
+                    </div>
+                  )}
+                  <details>
+                    <summary style={{ cursor: 'pointer', fontSize: 12, fontWeight: 600, color: 'var(--accent)' }}>
+                      Xem cách làm ({rec.steps.length} bước)
+                    </summary>
+                    <ol style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12.5, lineHeight: 1.5 }}>
+                      {rec.steps.map((st, idx) => (
+                        <li key={idx}>{st}</li>
+                      ))}
+                    </ol>
+                  </details>
+                </div>
+              ))}
+              <span className="t-micro" style={{ opacity: 0.7 }}>
+                Gợi ý phụ trợ bởi {aiModelLabel}
+              </span>
+            </div>
+          ) : !aiError ? (
+            <p className="t-micro" style={{ margin: 0, color: '#6B4E17' }}>
+              Ngoài {recipes.length} món có sẵn, bạn có thể bấm &ldquo;Hỏi AI&rdquo; để nhận nhanh 4 ý tưởng từ đồ sắp hết hạn.
+            </p>
+          ) : null}
+        </section>
       </div>
 
       {cookError && (
@@ -133,7 +248,7 @@ export function RecipesMenuScreen({
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-3)' }}>
-          {filteredRecipes.map((suggestion) => {
+          {displayedRecipes.map((suggestion) => {
             const { recipe } = suggestion;
             const isExpanded = expandedRecipeIds.includes(recipe.recipe_id);
             const isCooking = cookingRecipeId === recipe.recipe_id;
@@ -332,6 +447,16 @@ export function RecipesMenuScreen({
               </article>
             );
           })}
+
+          {filteredRecipes.length > visibleLimit && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-fixed-full"
+              onClick={() => setVisibleLimit((n) => n + 18)}
+            >
+              Xem thêm ({filteredRecipes.length - visibleLimit} món còn lại)
+            </button>
+          )}
         </div>
       )}
     </main>

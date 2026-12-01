@@ -6,6 +6,7 @@ import {
   Flame,
   Plus,
   RefreshCw,
+  Sparkles,
   Utensils,
 } from 'lucide-react';
 import type {
@@ -20,6 +21,7 @@ import {
   formatIsoDateShort,
   getFefoBadgeClass,
 } from '../domain/food-lot-presentation';
+import { BrandLogo } from '../components/BrandLogo';
 import { FoodCategoryIcon } from '../components/FoodCategoryIcon';
 
 interface HomeFefoScreenProps {
@@ -102,6 +104,59 @@ export function HomeFefoScreen({
         touchStartYRef.current = null;
       }}
     >
+      {/* Luxury Emerald-Velvet Welcome Hero */}
+      <section className="mob-lux-hero" aria-label="Tổng quan nhanh Kho Bếp Gia Đình">
+        <div className="mob-lux-hero-top">
+          <div className="mob-lux-hero-brand">
+            <BrandLogo size={40} />
+            <div>
+              <div className="mob-lux-hero-eyebrow">
+                <Sparkles size={10} style={{ display: 'inline', marginRight: 4, verticalAlign: '-1px' }} />
+                Maison FEFO · Kho Bếp
+              </div>
+              <h2 className="mob-lux-hero-title">Ưu tiên dùng sớm hôm nay</h2>
+            </div>
+          </div>
+        </div>
+
+        <div className="mob-lux-hero-stats">
+          <div className="mob-lux-stat-box">
+            <span className="mob-lux-stat-num is-coral mono-num">{countsByPriority.Cao}</span>
+            <span className="mob-lux-stat-label">Cần dùng gấp</span>
+          </div>
+          <div className="mob-lux-stat-box">
+            <span className="mob-lux-stat-num is-gold mono-num">
+              {countsByPriority['Trung bình']}
+            </span>
+            <span className="mob-lux-stat-label">Sắp đến hạn</span>
+          </div>
+          <div className="mob-lux-stat-box">
+            <span className="mob-lux-stat-num mono-num">{recipes.length}</span>
+            <span className="mob-lux-stat-label">Món gợi ý</span>
+          </div>
+        </div>
+
+        <div className="mob-lux-hero-actions">
+          <button
+            type="button"
+            className="mob-lux-btn-gold"
+            onClick={onOpenCreateFood}
+            disabled={isOfflineReadOnly}
+          >
+            <Plus size={15} aria-hidden="true" />
+            <span>Thêm thực phẩm</span>
+          </button>
+          <button
+            type="button"
+            className="mob-lux-btn-ghost"
+            onClick={() => onOpenRecipes(undefined)}
+          >
+            <ChefHat size={15} aria-hidden="true" />
+            <span>Thực đơn ({recipes.length})</span>
+          </button>
+        </div>
+      </section>
+
       {/* Urgent Expiry Alert Summary Banner */}
       {hasUrgentBanner && (
         <button

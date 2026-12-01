@@ -59,6 +59,44 @@ export interface PythonHttpResult<T = unknown> {
   latency_ms: number;
 }
 
+export interface AiSuggestedRecipe {
+  id: string;
+  recipe_name: string;
+  cook_time_minutes: number;
+  servings: number;
+  used_pantry_items: string[];
+  extra_needed: string[];
+  priority_hint: string;
+  steps: string[];
+}
+
+export interface AiRecipeSuggestionResponse {
+  ok: boolean;
+  configured: boolean;
+  model?: string;
+  recipes: AiSuggestedRecipe[];
+  error_message?: string;
+}
+
+export async function requestAiRecipeSuggestions(
+  focusFoodName = '',
+  systemDate?: string,
+): Promise<AiRecipeSuggestionResponse> {
+  const res = await pythonApiRequest<AiRecipeSuggestionResponse>('POST', '/api/ai/suggest-recipes', {
+    focus_food_name: focusFoodName,
+    ...(systemDate ? { system_date: systemDate } : {}),
+  });
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      configured: true,
+      recipes: [],
+      error_message: res.error || 'Không kết nối được dịch vụ gợi ý AI trên Server.',
+    };
+  }
+  return res.data;
+}
+
 export function isRealBrowserEnvironment(): boolean {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return false;
   const proto = window.location?.protocol ?? '';
@@ -591,13 +629,16 @@ export async function fetchPythonHydratedState(
     });
     const steps = parseCookingGuideSteps(String(r.cooking_guide ?? ''));
     const recipeName = String(r.recipe_name ?? `Món #${rid}`);
-    const meta = estimateRecipeMeta(recipeName, steps.length);
+    const fallbackMeta = estimateRecipeMeta(recipeName, steps.length);
+    const cookTime = Number(r.cook_time_minutes);
+    const servingsNum = Number(r.servings);
+    const customHint = typeof r.priority_hint === 'string' && r.priority_hint.trim() ? r.priority_hint.trim() : '';
     return {
       recipe_id: rid,
       recipe_name: recipeName,
-      cook_time_minutes: meta.cook_time_minutes,
-      servings: meta.servings,
-      priority_hint: meta.priority_hint,
+      cook_time_minutes: Number.isFinite(cookTime) && cookTime > 0 ? cookTime : fallbackMeta.cook_time_minutes,
+      servings: Number.isFinite(servingsNum) && servingsNum > 0 ? servingsNum : fallbackMeta.servings,
+      priority_hint: customHint || fallbackMeta.priority_hint,
       ingredients,
       steps,
     };

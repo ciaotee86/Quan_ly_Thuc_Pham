@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { ClientConnectionState } from '@food-mgmt/shared-sim';
 import { formatIsoDateShort, type MobileScreenId } from '../domain/food-lot-presentation';
+import { BrandLogo } from './BrandLogo';
 import { MobileShareQrModal } from './MobileShareQrModal';
 
 interface MobileShellProps {
@@ -132,10 +133,15 @@ export function MobileShell({
   const showFab = hasEnteredShell && (currentScreen === 'MOB-01' || currentScreen === 'MOB-02');
   const showOfflineBanner = hasEnteredShell && currentScreen !== 'MOB-00' && !isConnected;
 
+  const isCloudHttps =
+    typeof window !== 'undefined' && window.location?.protocol === 'https:';
+
   const connLabel = isConnecting
     ? 'Đang kết nối'
     : isConnected
-      ? 'LAN OK'
+      ? isCloudHttps
+        ? 'Cloud OK'
+        : 'LAN OK'
       : 'Ngoại tuyến';
 
   const connClass = isConnecting
@@ -150,7 +156,7 @@ export function MobileShell({
         {/* Top App Bar */}
         <header className="mob-topbar">
           <div className="mob-topbar-left">
-            {showBackButton && (
+            {showBackButton ? (
               <button
                 type="button"
                 className="mob-icon-btn"
@@ -163,12 +169,18 @@ export function MobileShell({
               >
                 <ArrowLeft size={20} aria-hidden="true" />
               </button>
+            ) : (
+              <BrandLogo size={34} />
             )}
             <div className="mob-topbar-title-wrap">
               <h1 className="mob-topbar-title">{SCREEN_TITLES[currentScreen]}</h1>
               <div className="mob-topbar-subrow">
                 <span className="mob-proto-tag">
-                  {isLivePythonMode ? 'SQLite · Port 8080' : 'Prototype · Giả lập'}
+                  {isLivePythonMode
+                    ? isCloudHttps
+                      ? 'Maison FEFO · Cloud'
+                      : 'Maison FEFO · LAN'
+                    : 'Maison FEFO'}
                 </span>
                 <span className="mob-date-pill mono-num" data-testid="mob-active-date">
                   {formatIsoDateShort(effectiveDate)}

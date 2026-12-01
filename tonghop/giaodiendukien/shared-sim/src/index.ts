@@ -13,4 +13,9 @@ export * from './engine/analytics-aggregator';
 
 export * from './protocol/simulated-server-node';
 export * from './protocol/client-transport';
-export { compressImageFileToBase64 } from './protocol/python-live-bridge';
+export {
+  compressImageFileToBase64,
+  requestAiRecipeSuggestions,
+  type AiRecipeSuggestionResponse,
+  type AiSuggestedRecipe,
+} from './protocol/python-live-bridge';

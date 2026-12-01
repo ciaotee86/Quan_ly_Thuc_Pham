@@ -1,0 +1,559 @@
+/* ==========================================================================
+   MAISON FEFO — LUXURY CULINARY THEME (Desktop Web, PC .EXE & Server Console)
+   Palette: Deep Emerald Velvet + Brushed Champagne Gold on Warm Ivory Silk
+   Typography: Playfair Display (Headings) + Be Vietnam Pro + JetBrains Mono
+   ========================================================================== */
+
+/* ── 1. WORKBENCH FRAME & TYPOGRAPHY ELEVATION ── */
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+}
+
+.desktop-window-frame {
+  background:
+    radial-gradient(960px 420px at 100% 0%, rgba(201, 159, 73, 0.09), transparent 62%),
+    radial-gradient(720px 380px at 0% 100%, rgba(12, 89, 80, 0.06), transparent 60%),
+    var(--bg-canvas);
+}
+
+.t-view-title,
+.lux-hero-title {
+  font-family: var(--font-display);
+  letter-spacing: -0.015em;
+  font-weight: 700;
+}
+
+.t-view-title {
+  font-size: 24px;
+  color: var(--text-primary);
+  line-height: 1.2;
+}
+
+.t-card-title {
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+/* ── 2. DEEP EMERALD VELVET TITLE BAR ── */
+.wb-titlebar {
+  height: 44px;
+  padding: 0 16px;
+  background: linear-gradient(90deg, #051816 0%, #0A2E2A 52%, #071F1D 100%);
+  border-bottom: 1px solid rgba(214, 174, 91, 0.34);
+  box-shadow: 0 2px 12px rgba(5, 24, 22, 0.24);
+}
+
+.wb-brand-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.wb-brand-title-stack {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.1;
+  min-width: 0;
+}
+
+.wb-app-name {
+  font-family: var(--font-display);
+  font-size: 14.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: #FCF7E8;
+}
+
+.wb-app-tagline {
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--gold-light);
+  opacity: 0.85;
+}
+
+.wb-prototype-pill {
+  background: rgba(214, 174, 91, 0.12);
+  border: 1px solid rgba(214, 174, 91, 0.32);
+  color: #F3DC9B;
+  height: 24px;
+  padding: 0 10px;
+  font-size: 11px;
+}
+
+.wb-listener-pill {
+  height: 26px;
+  padding: 0 11px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.wb-listener-pill.is-running {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(52, 211, 153, 0.38);
+}
+
+.wb-chrome-icon-btn {
+  border-radius: 8px;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease;
+}
+
+.wb-chrome-icon-btn:hover {
+  background: rgba(214, 174, 91, 0.14);
+  border-color: rgba(214, 174, 91, 0.32);
+  color: #FCF7E8;
+}
+
+/* ── 3. VELVET SIDEBAR WITH BRAND CREST ── */
+.wb-sidebar {
+  width: 248px;
+  background: linear-gradient(180deg, #092623 0%, #071D1A 60%, #051412 100%);
+  border-right: 1px solid rgba(214, 174, 91, 0.22);
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.04);
+}
+
+.wb-sidebar.is-collapsed {
+  width: 66px;
+}
+
+.sidebar-crest-card {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin: 12px 12px 10px;
+  padding: 11px 12px;
+  border-radius: 13px;
+  background: linear-gradient(135deg, rgba(214, 174, 91, 0.14) 0%, rgba(16, 78, 70, 0.28) 100%);
+  border: 1px solid rgba(214, 174, 91, 0.28);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+}
+
+.wb-sidebar.is-collapsed .sidebar-crest-card {
+  justify-content: center;
+  margin: 10px 8px;
+  padding: 8px;
+}
+
+.sidebar-crest-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.sidebar-crest-title {
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 700;
+  color: #FCF6E3;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-crest-sub {
+  font-size: 10.5px;
+  color: #D7C28D;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-group-heading {
+  color: rgba(215, 194, 141, 0.68);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  padding: 12px 16px 5px;
+}
+
+.sidebar-nav-btn {
+  margin: 2px 10px;
+  width: calc(100% - 20px);
+  border-radius: 10px;
+  padding: 9px 12px;
+  color: #CFE0DC;
+  font-weight: 500;
+  position: relative;
+  transition: all 160ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.wb-sidebar.is-collapsed .sidebar-nav-btn {
+  margin: 2px 8px;
+  width: calc(100% - 16px);
+  padding: 9px;
+  justify-content: center;
+}
+
+.sidebar-nav-btn:hover {
+  background: rgba(214, 174, 91, 0.12);
+  color: #FCF7E8;
+}
+
+.sidebar-nav-btn.is-active {
+  background: linear-gradient(90deg, rgba(214, 174, 91, 0.22) 0%, rgba(18, 92, 83, 0.5) 100%);
+  color: #FFFDF7;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px rgba(214, 174, 91, 0.44), 0 4px 12px rgba(0, 0, 0, 0.2);
+}
+
+.sidebar-nav-btn.is-active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: linear-gradient(180deg, #F5E1A8 0%, #C99F49 100%);
+}
+
+.sidebar-nav-btn.is-active svg {
+  color: #F3D999;
+}
+
+.wb-statusbar {
+  background: linear-gradient(90deg, #051816 0%, #092623 100%);
+  border-top: 1px solid rgba(214, 174, 91, 0.24);
+  color: #B9CCC7;
+}
+
+/* ── 4. TOP SIMBAR / CONTROL BAR ── */
+.wb-simbar {
+  background: rgba(255, 254, 251, 0.92);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border-hairline);
+  padding: 7px 18px;
+}
+
+/* ── 5. LUXURY WELCOME HERO BANNER ── */
+.lux-hero-banner {
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
+  padding: 20px 24px;
+  background:
+    radial-gradient(520px 220px at 94% 12%, rgba(226, 189, 108, 0.24), transparent 64%),
+    radial-gradient(380px 200px at 14% 100%, rgba(45, 212, 191, 0.14), transparent 60%),
+    linear-gradient(130deg, #072723 0%, #0D3F39 54%, #092C28 100%);
+  border: 1px solid rgba(214, 174, 91, 0.42);
+  box-shadow: 0 12px 32px -12px rgba(7, 39, 35, 0.36);
+  color: #FAF6EC;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.lux-hero-left {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 240px;
+  flex: 1;
+}
+
+.lux-hero-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: #F3DC9B;
+  margin-bottom: 4px;
+}
+
+.lux-hero-title {
+  margin: 0;
+  font-size: 22px;
+  line-height: 1.25;
+  color: #FFFEFA;
+}
+
+.lux-hero-desc {
+  margin: 5px 0 0;
+  font-size: 12.5px;
+  color: #C7DDD7;
+  max-width: 560px;
+  line-height: 1.48;
+}
+
+.lux-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.btn-lux-gold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: 1px solid #EBD08A;
+  background: linear-gradient(135deg, #E8C778 0%, #C89B42 100%);
+  color: #132220;
+  font-size: 12.5px;
+  font-weight: 700;
+  box-shadow: 0 6px 16px rgba(200, 155, 66, 0.32);
+  cursor: pointer;
+  transition: transform 140ms ease, filter 140ms ease, box-shadow 140ms ease;
+}
+
+.btn-lux-gold:hover:not(:disabled) {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+  box-shadow: 0 8px 20px rgba(200, 155, 66, 0.42);
+}
+
+.btn-lux-outline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 15px;
+  border-radius: 10px;
+  border: 1px solid rgba(235, 208, 138, 0.42);
+  background: rgba(255, 255, 255, 0.08);
+  color: #FCF7E8;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.btn-lux-outline:hover:not(:disabled) {
+  background: rgba(235, 208, 138, 0.16);
+  border-color: rgba(235, 208, 138, 0.7);
+}
+
+/* ── 6. PORCELAIN CARDS, KPI MEDALLIONS & ELEVATION ── */
+.hairline-card,
+.panel-card,
+.kpi-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: 14px;
+  box-shadow: 0 2px 10px rgba(18, 32, 30, 0.04), 0 1px 2px rgba(201, 159, 73, 0.08);
+}
+
+.kpi-card {
+  position: relative;
+  overflow: hidden;
+  padding: 15px 16px;
+  transition: transform 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
+}
+
+.kpi-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, var(--accent) 0%, var(--gold-base) 100%);
+  opacity: 0.78;
+}
+
+.kpi-card.is-danger::before {
+  background: linear-gradient(90deg, #B91C1C 0%, #F87171 100%);
+}
+
+.kpi-card.is-warning::before {
+  background: linear-gradient(90deg, #B45309 0%, #F59E0B 100%);
+}
+
+.kpi-card.is-info::before {
+  background: linear-gradient(90deg, #0C5950 0%, #2DD4BF 100%);
+}
+
+.kpi-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--gold-border);
+  box-shadow: 0 10px 26px -10px rgba(18, 32, 30, 0.14);
+}
+
+.kpi-value {
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+/* ── 7. REFINED BUTTONS & TABLES ── */
+.btn {
+  border-radius: 9px;
+  font-weight: 600;
+  transition: all 140ms ease;
+}
+
+.btn-primary {
+  background: linear-gradient(135deg, #0E695F 0%, #094841 100%);
+  border-color: #094841;
+  color: #FFFEFB;
+  box-shadow: 0 3px 10px rgba(12, 89, 80, 0.24);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #11776C 0%, #0B554D 100%);
+  box-shadow: 0 6px 16px rgba(12, 89, 80, 0.3);
+  transform: translateY(-1px);
+}
+
+.btn-secondary {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background: var(--gold-tint);
+  border-color: var(--gold-base);
+}
+
+.table-dense thead th {
+  background: linear-gradient(180deg, #FAF7F0 0%, #F3EDE0 100%);
+  color: #465754;
+  border-bottom: 1px solid var(--border-strong);
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.table-dense tbody tr:hover {
+  background-color: #FAF6EC;
+}
+
+/* ── 8. RECIPE CATALOG SEARCH, PAGINATION & TASTEFUL AI PANEL ── */
+.recipe-panel-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.recipe-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.recipe-search-input-wrap {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+}
+
+.recipe-search-input-wrap svg {
+  position: absolute;
+  left: 9px;
+  color: var(--text-subtle);
+  pointer-events: none;
+}
+
+.recipe-search-input-wrap input {
+  width: 100%;
+  padding-left: 30px !important;
+  border-radius: 9px !important;
+  background-color: var(--bg-subtle) !important;
+}
+
+.recipe-filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.recipe-filter-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 130ms ease;
+}
+
+.recipe-filter-pill.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #FFFEFA;
+}
+
+.recipe-suggestion-card {
+  border-radius: 12px;
+  border: 1px solid var(--border-hairline);
+  background: linear-gradient(180deg, #FFFEFB 0%, #FCF9F2 100%);
+  transition: transform 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.recipe-suggestion-card:hover {
+  border-color: var(--gold-base);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px -8px rgba(18, 32, 30, 0.16);
+}
+
+.ai-recipe-secondary-box {
+  margin-top: 10px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #FBF6E9 0%, #F5EFE0 100%);
+  border: 1px solid rgba(201, 159, 73, 0.42);
+}
+
+.ai-recipe-secondary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ai-recipe-secondary-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #5E4312;
+}
+
+.ai-recipe-cards-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.ai-recipe-mini-card {
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: #FFFEFB;
+  border: 1px solid rgba(201, 159, 73, 0.3);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ai-recipe-mini-card summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+}

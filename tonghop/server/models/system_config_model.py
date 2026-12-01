@@ -220,6 +220,34 @@ class SystemConfigModel:
                 }
             )
 
+        # Merge built-in catalog of 90 authentic Vietnamese family recipes (total 110+ dishes)
+        # without mutating DB seed tables or wiping live Turso Cloud data.
+        from server.recipe_catalog_100 import EXTENDED_VIETNAMESE_RECIPES
+
+        seen_names = {str(r["recipe_name"]).strip().lower() for r in recipes}
+        for ext in EXTENDED_VIETNAMESE_RECIPES:
+            ext_name = str(ext["recipe_name"]).strip()
+            if ext_name.lower() in seen_names:
+                continue
+            seen_names.add(ext_name.lower())
+            ext_tokens = [str(x).strip() for x in ext.get("required_ingredients", []) if str(x).strip()]
+            ext_names = [
+                (food_code_map[tok.upper()]["food_name"] if tok.upper() in food_code_map else tok)
+                for tok in ext_tokens
+            ]
+            recipes.append(
+                {
+                    "recipe_id": int(ext["recipe_id"]),
+                    "recipe_name": ext_name,
+                    "required_ingredients": ext_tokens,
+                    "required_ingredient_names": ext_names,
+                    "cooking_guide": str(ext.get("cooking_guide", "")),
+                    "cook_time_minutes": int(ext.get("cook_time_minutes", 20)),
+                    "servings": int(ext.get("servings", 4)),
+                    "priority_hint": str(ext.get("priority_hint", "")),
+                }
+            )
+
         return {
             "data_version": get_db_version(),
             "config": cfg,

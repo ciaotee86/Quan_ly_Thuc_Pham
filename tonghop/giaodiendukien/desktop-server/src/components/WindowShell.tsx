@@ -27,6 +27,7 @@ import type { ServerStatusSnapshot } from '@food-mgmt/shared-sim';
 import type { AppRoleMode } from '../domain/app-role-mode';
 import { isLivePythonRuntime } from '../domain/app-role-mode';
 import type { DesktopScreenId } from '../state/useDesktopServer';
+import { BrandLogo } from './BrandLogo';
 
 interface WindowShellProps {
   roleMode?: AppRoleMode;
@@ -178,13 +179,21 @@ export function WindowShell({
           >
             <Menu size={16} />
           </button>
-          <span className="wb-app-name">
-            {isWebClient
-              ? 'Kho Bếp Gia Đình'
-              : isServerConsole
-                ? 'Quản trị Máy chủ FEFO'
-                : 'Quản lý Thực phẩm Gia đình — SERVER'}
-          </span>
+          <div className="wb-brand-inline">
+            <BrandLogo size={26} />
+            <div className="wb-brand-title-stack">
+              <span className="wb-app-name">
+                {isWebClient
+                  ? 'Maison FEFO — Kho Bếp Gia Đình'
+                  : isServerConsole
+                    ? 'Maison FEFO — Quản trị Máy chủ'
+                    : 'Maison FEFO — Quản lý Thực phẩm'}
+              </span>
+              <span className="wb-app-tagline">
+                {isServerConsole ? 'Culinary Cloud & Network Console' : 'Tinh hoa Quản trị Kho Bếp'}
+              </span>
+            </div>
+          </div>
           <span className="wb-prototype-pill" data-testid="dsk-prototype-badge">
             {isCloudHttps
               ? isWebClient
@@ -463,6 +472,18 @@ export function WindowShell({
           className={`wb-sidebar ${sidebarCollapsed ? 'is-collapsed' : ''}`}
           aria-label="Điều hướng màn hình Desktop Server"
         >
+          <div className="sidebar-crest-card">
+            <BrandLogo size={sidebarCollapsed ? 32 : 36} />
+            {!sidebarCollapsed ? (
+              <div className="sidebar-crest-text">
+                <span className="sidebar-crest-title">Maison FEFO</span>
+                <span className="sidebar-crest-sub">
+                  {isServerConsole ? 'Trung tâm Điều phối' : 'Bếp Gia Đình Thông Minh'}
+                </span>
+              </div>
+            ) : null}
+          </div>
+
           <div className="sidebar-section">
             {mainNav.map((item) => {
               const Icon = item.icon;

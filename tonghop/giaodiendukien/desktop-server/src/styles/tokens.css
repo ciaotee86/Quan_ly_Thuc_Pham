@@ -5,12 +5,13 @@
    Zero violet/purple tokens. WCAG AA verified against #FFFFFF, #F4F6F8, #111827.
    ========================================================================== */
 
-@import url('https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:wght@400;500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:wght@400;500;600&family=Playfair+Display:wght@600;700&display=swap');
 
 :root {
   color-scheme: light;
 
-  /* ── 1. TYPOGRAPHY (Strictly 2 Font Families) ── */
+  /* ── 1. TYPOGRAPHY (Editorial Serif Display + Crisp Sans + Mono) ── */
+  --font-display: 'Playfair Display', Georgia, 'Times New Roman', serif;
   --font-sans: 'Be Vietnam Pro', 'Segoe UI', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, ui-monospace, monospace;
 
@@ -32,49 +33,56 @@
   --weight-semibold: 600;
   --weight-bold:     700;
 
-  /* ── 2. SURFACES & WORKBENCH CHROME ── */
-  --bg-canvas:            #F4F6F8; /* Daylight Workbench */
-  --bg-surface:           #FFFFFF; /* Cards, Data Grid, Drawer, Modals */
-  --bg-subtle:            #F8FAFC; /* Sticky table header, toolbars, filter bar */
-  --bg-muted:             #F1F5F9; /* Disabled inputs, neutral wells */
-  --bg-hover:             #EEF2F6; /* Row/control hover — distinct from selected */
-  --bg-selected:          #E6F4F1; /* Active row selection */
-  --bg-selected-inactive: #EAEFF4; /* Selected row when pane unfocused */
+  /* ── 2. SURFACES & WORKBENCH CHROME (Maison Warm Ivory & Deep Emerald Velvet) ── */
+  --bg-canvas:            #F5F1E8; /* Warm Ivory Silk */
+  --bg-surface:           #FFFEFB; /* Porcelain White */
+  --bg-subtle:            #FAF7F0; /* Champagne Alabaster */
+  --bg-muted:             #EFEAE0; /* Warm Travertine */
+  --bg-hover:             #F4EFE3; /* Soft Champagne Hover */
+  --bg-selected:          #E6F2EE; /* Botanical Velvet Selection */
+  --bg-selected-inactive: #ECE8DD;
 
-  /* Dark Chrome Surfaces (Window Bar, 228px Sidebar Rail, Server Console, Status Bar) */
-  --bg-titlebar:          #0F172A; /* Crisp Slate */
-  --bg-sidebar:           #111827; /* Slate Charcoal */
-  --bg-sidebar-hover:     #1E293B;
-  --bg-sidebar-active:    #0F766E; /* Botanical Deep Teal */
-  --bg-statusbar:         #0F172A;
-  --bg-console:           #0F172A; /* Packet Trace Log background */
-  --bg-console-elevated:  #1E293B;
+  /* Deep Emerald Velvet Chrome Surfaces */
+  --bg-titlebar:          #061B19; /* Midnight Emerald */
+  --bg-sidebar:           #082421; /* Deep Emerald Velvet */
+  --bg-sidebar-hover:     #103733;
+  --bg-sidebar-active:    #11554D; /* Regal Botanical Emerald */
+  --bg-statusbar:         #061B19;
+  --bg-console:           #081B19;
+  --bg-console-elevated:  #0F2E2A;
+
+  /* Brushed Champagne Gold Metallic Accents */
+  --gold-light:           #F5E1A8;
+  --gold-base:            #C99F49;
+  --gold-deep:            #9A7225;
+  --gold-tint:            #FBF5E6;
+  --gold-border:          rgba(201, 159, 73, 0.34);
 
   /* ── 3. TEXT INK ── */
-  --text-primary:      #0F172A; /* 17.85:1 on #FFFFFF, 16.48:1 on #F4F6F8 */
-  --text-secondary:    #334155; /* 10.35:1 on #FFFFFF */
-  --text-muted:        #526071; /* 6.42:1 on #FFFFFF, 5.93:1 on #F4F6F8 */
-  --text-subtle:       #64748B; /* Placeholders & >=14px icons only (4.76:1 on #FFF) */
-  --text-inverse:      #FFFFFF;
-  --text-chrome:       #E2E8F0; /* 14.48:1 on #0F172A */
-  --text-chrome-muted: #94A3B8; /* 6.92:1 on #111827 */
-  --text-chrome-teal:  #5EEAD4; /* 11.99:1 on #111827 */
+  --text-primary:      #12201E; /* Deep Obsidian Emerald */
+  --text-secondary:    #304240;
+  --text-muted:        #5B6966;
+  --text-subtle:       #73817E;
+  --text-inverse:      #FFFEFA;
+  --text-chrome:       #ECEAE2;
+  --text-chrome-muted: #9DB3AE;
+  --text-chrome-teal:  #EBD08A; /* Champagne Gold on Dark Emerald */
 
-  /* ── 4. BORDERS (Crisp 1px Hairlines) ── */
-  --border-hairline:      #E2E8F0;
-  --border-strong:        #CBD5E1;
-  --border-chrome:        #1E293B;
-  --border-chrome-subtle: #334155;
-  --border-focus:         #0F766E;
+  /* ── 4. BORDERS (Refined Warm Champagne Hairlines) ── */
+  --border-hairline:      #E5DEC9;
+  --border-strong:        #D2C7AD;
+  --border-chrome:        #163C37;
+  --border-chrome-subtle: #24524B;
+  --border-focus:         #0D5C53;
 
-  /* ── 5. PRIMARY BRAND ACCENT (Botanical Deep Teal — Zero Violet/Purple) ── */
-  --accent:             #0F766E; /* 5.47:1 white-on-accent & accent-on-white */
-  --accent-hover:       #115E59; /* 7.58:1 */
-  --accent-active:      #134E4A;
-  --accent-tint:        #F0FDFA;
-  --accent-tint-strong: #CCFBF1;
-  --accent-border:      #99F6E4;
-  --focus-ring:         0 0 0 2px #FFFFFF, 0 0 0 4px #0F766E;
+  /* ── 5. PRIMARY BRAND ACCENT (Regal Emerald + Champagne Gold) ── */
+  --accent:             #0C5950;
+  --accent-hover:       #09453E;
+  --accent-active:      #073530;
+  --accent-tint:        #EDF7F4;
+  --accent-tint-strong: #D2EDE6;
+  --accent-border:      #97D5C6;
+  --focus-ring:         0 0 0 2px #FFFEFB, 0 0 0 4px #C99F49;
 
   /* ── 6. SEMANTIC STATUS TOKENS (WCAG AA Verified) ── */
   /* Fresh / Active / Safe / Priority Low */

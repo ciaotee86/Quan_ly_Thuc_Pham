@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ChefHat,
@@ -6,16 +6,21 @@ import {
   Flame,
   Info,
   Layers,
+  Loader2,
+  Search,
+  Sparkles,
   Utensils,
 } from 'lucide-react';
-import type {
-  AreaType,
-  CatalogBundle,
-  FefoListResult,
-  FefoPriorityLevel,
-  FoodLotView,
-  RecipeMatchSuggestion,
-  SystemConfig,
+import {
+  requestAiRecipeSuggestions,
+  type AiSuggestedRecipe,
+  type AreaType,
+  type CatalogBundle,
+  type FefoListResult,
+  type FefoPriorityLevel,
+  type FoodLotView,
+  type RecipeMatchSuggestion,
+  type SystemConfig,
 } from '@food-mgmt/shared-sim';
 import {
   formatDaysRemainingLabel,
@@ -61,6 +66,13 @@ export function FefoRecipesScreen({
   onGoToAlerts,
 }: FefoRecipesScreenProps) {
   const [showRuleExplain, setShowRuleExplain] = useState(false);
+  const [recipeSearch, setRecipeSearch] = useState('');
+  const [recipeFilterMode, setRecipeFilterMode] = useState<'all' | 'fefo' | 'ready'>('all');
+  const [visibleRecipeLimit, setVisibleRecipeLimit] = useState(12);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiRecipes, setAiRecipes] = useState<AiSuggestedRecipe[]>([]);
+  const [aiModelLabel, setAiModelLabel] = useState<string>('');
 
   const items = fefo?.items ?? [];
   const lotsById = new Map(allLots.map((l) => [l.item_id, l]));
@@ -68,6 +80,35 @@ export function FefoRecipesScreen({
     filter.area_type === 'all'
       ? catalogs.storage_locations
       : catalogs.storage_locations.filter((l) => l.area_type === filter.area_type);
+
+  const filteredRecipes = useMemo(() => {
+    const q = recipeSearch.trim().toLowerCase();
+    return recipes.filter((s) => {
+      if (recipeFilterMode === 'fefo' && s.matched_high_priority_count === 0) return false;
+      if (recipeFilterMode === 'ready' && s.missing_count > 0) return false;
+      if (!q) return true;
+      if (s.recipe.recipe_name.toLowerCase().includes(q)) return true;
+      return s.ingredient_statuses.some((ing) => ing.ingredient_name.toLowerCase().includes(q));
+    });
+  }, [recipes, recipeSearch, recipeFilterMode]);
+
+  const displayedRecipes = filteredRecipes.slice(0, visibleRecipeLimit);
+
+  const handleRequestAiRecipes = async () => {
+    setAiLoading(true);
+    setAiError(null);
+    try {
+      const res = await requestAiRecipeSuggestions('', fefo?.reference_date);
+      if (res.ok && res.recipes.length > 0) {
+        setAiRecipes(res.recipes);
+        setAiModelLabel(res.model || 'Gemini AI');
+      } else {
+        setAiError(res.error_message || 'Không lấy được gợi ý món từ AI.');
+      }
+    } finally {
+      setAiLoading(false);
+    }
+  };
 
   return (
     <div className="screen-stack" data-testid="dsk-screen-DSK-02">
@@ -181,7 +222,7 @@ export function FefoRecipesScreen({
             <strong className="kpi-num text-danger-strong">
               {fefo?.expired_excluded_count ?? 0}
             </strong>
-            <span className="t-meta">Lô quá hạn → Xử lý tại DSK-04</span>
+            <span className="t-meta">Lô quá hạn → Xử lý tại Trung tâm Cảnh báo</span>
           </button>
         ) : null}
       </div>
@@ -379,20 +420,61 @@ export function FefoRecipesScreen({
           )}
         </section>
 
-        {/* Right Panel: Aggregated Recipe Suggestions */}
+        {/* Right Panel: Aggregated Recipe Suggestions (110+ Vietnamese Family Dishes + Subtle AI Option) */}
         <aside className="hairline-card panel-card">
           <div className="panel-header">
             <div className="inline-icon-text">
               <ChefHat size={16} className="text-accent" />
-              <h2 className="t-card-title">Gợi ý Món ăn Khớp Nguyên liệu</h2>
+              <h2 className="t-card-title">Gợi ý Món ăn ({recipes.length})</h2>
             </div>
           </div>
 
-          {recipes.length === 0 ? (
-            <div className="empty-well">Chưa có công thức món ăn nào phù hợp với kho hiện tại.</div>
+          <div className="recipe-panel-toolbar">
+            <div className="recipe-search-row">
+              <div className="recipe-search-input-wrap">
+                <Search size={13} />
+                <input
+                  type="search"
+                  value={recipeSearch}
+                  onChange={(e) => {
+                    setRecipeSearch(e.target.value);
+                    setVisibleRecipeLimit(12);
+                  }}
+                  placeholder="Tìm món ăn hoặc nguyên liệu..."
+                  aria-label="Tìm công thức món ăn"
+                />
+              </div>
+            </div>
+            <div className="recipe-filter-pills">
+              {(
+                [
+                  { id: 'all', label: `Tất cả (${recipes.length})` },
+                  { id: 'fefo', label: 'Giải cứu gấp' },
+                  { id: 'ready', label: 'Đủ nguyên liệu' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={`recipe-filter-pill ${recipeFilterMode === tab.id ? 'is-active' : ''}`}
+                  onClick={() => {
+                    setRecipeFilterMode(tab.id);
+                    setVisibleRecipeLimit(12);
+                  }}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {filteredRecipes.length === 0 ? (
+            <div className="empty-well">
+              Chưa có công thức phù hợp bộ lọc. Thử tìm từ khóa khác hoặc chọn &ldquo;Tất cả&rdquo;.
+            </div>
           ) : (
             <div className="recipe-cards-stack">
-              {recipes.map((s) => (
+              {displayedRecipes.map((s) => (
                 <button
                   key={s.recipe.recipe_id}
                   type="button"
@@ -420,8 +502,80 @@ export function FefoRecipesScreen({
                   <p className="t-meta">{s.recipe.priority_hint}</p>
                 </button>
               ))}
+
+              {filteredRecipes.length > visibleRecipeLimit ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  style={{ width: '100%' }}
+                  onClick={() => setVisibleRecipeLimit((n) => n + 18)}
+                >
+                  Xem thêm ({filteredRecipes.length - visibleRecipeLimit} món còn lại)
+                </button>
+              ) : null}
             </div>
           )}
+
+          {/* Subtle Secondary Gemini AI Suggestion Option */}
+          <div className="ai-recipe-secondary-box">
+            <div className="ai-recipe-secondary-head">
+              <span className="ai-recipe-secondary-title">
+                <Sparkles size={13} />
+                <span>Gợi ý thêm bằng AI (phụ trợ)</span>
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={handleRequestAiRecipes}
+                disabled={aiLoading}
+              >
+                {aiLoading ? <Loader2 size={12} className="spin" /> : <Sparkles size={12} />}
+                <span>{aiLoading ? 'Đang gợi ý...' : aiRecipes.length > 0 ? 'Đổi gợi ý' : 'Hỏi AI'}</span>
+              </button>
+            </div>
+            {aiError ? (
+              <p className="t-micro" style={{ color: 'var(--status-expired-ink)', margin: '6px 0 0' }}>
+                {aiError}
+              </p>
+            ) : null}
+            {aiRecipes.length > 0 ? (
+              <div className="ai-recipe-cards-list">
+                {aiRecipes.map((rec) => (
+                  <div key={rec.id} className="ai-recipe-mini-card">
+                    <div className="recipe-card-top">
+                      <strong style={{ fontSize: 12.5 }}>{rec.recipe_name}</strong>
+                      <span className="t-micro mono-num">
+                        {rec.cook_time_minutes}p · {rec.servings} người
+                      </span>
+                    </div>
+                    <p className="t-micro" style={{ margin: 0 }}>
+                      {rec.priority_hint}
+                    </p>
+                    {rec.used_pantry_items.length > 0 ? (
+                      <div className="t-micro" style={{ color: 'var(--accent)' }}>
+                        Dùng đồ trong tủ: {rec.used_pantry_items.join(', ')}
+                      </div>
+                    ) : null}
+                    <details>
+                      <summary>Xem cách làm ({rec.steps.length} bước)</summary>
+                      <ol style={{ margin: '5px 0 0', paddingLeft: 16, fontSize: 11.5, lineHeight: 1.45 }}>
+                        {rec.steps.map((st, idx) => (
+                          <li key={idx}>{st}</li>
+                        ))}
+                      </ol>
+                    </details>
+                  </div>
+                ))}
+                <span className="t-micro" style={{ opacity: 0.72 }}>
+                  Nguồn phụ trợ: {aiModelLabel}
+                </span>
+              </div>
+            ) : !aiError ? (
+              <p className="t-micro" style={{ margin: '5px 0 0', color: '#6E5523' }}>
+                Cần thêm ý tưởng mới ngoài {recipes.length} món có sẵn? Bấm &ldquo;Hỏi AI&rdquo; để tạo nhanh 4 món từ đồ sắp hết hạn.
+              </p>
+            ) : null}
+          </div>
         </aside>
       </div>
     </div>

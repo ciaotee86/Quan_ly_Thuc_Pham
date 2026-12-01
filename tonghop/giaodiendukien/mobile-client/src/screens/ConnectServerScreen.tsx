@@ -16,6 +16,7 @@ import type {
   SavedServerEndpoint,
   ServerResponse,
 } from '@food-mgmt/shared-sim';
+import { BrandLogo } from '../components/BrandLogo';
 
 interface ConnectServerScreenProps {
   snapshot: ClientTransportSnapshot;
@@ -187,26 +188,14 @@ export function ConnectServerScreen({
           gap: 'var(--sp-2)',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div
-            style={{
-              width: 42,
-              height: 42,
-              borderRadius: 'var(--radius-sm)',
-              backgroundColor: 'var(--accent)',
-              color: 'var(--text-inverse)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0,
-            }}
-          >
-            <Server size={22} aria-hidden="true" />
-          </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <BrandLogo size={46} />
           <div>
-            <h2 className="t-card-title">Thiết lập & Kết nối Desktop Server</h2>
+            <h2 className="t-card-title" style={{ fontFamily: 'var(--font-display)', fontSize: 17 }}>
+              Maison FEFO · Kết nối Máy chủ
+            </h2>
             <p className="t-meta" style={{ margin: '2px 0 0' }}>
-              Đồng bộ kho thực phẩm, FEFO & cảnh báo thời gian thực qua mạng LAN.
+              Đồng bộ kho thực phẩm, FEFO &amp; cảnh báo thời gian thực qua Cloud hoặc mạng LAN.
             </p>
           </div>
         </div>

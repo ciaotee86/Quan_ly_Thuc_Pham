@@ -1090,6 +1090,7 @@ def _dispatch(
         "/api/system/snapshot": "POST",
         "/api/system/reset": "POST",
         "/api/ai/scan": "POST",
+        "/api/ai/suggest-recipes": "POST",
     }
     expected_method = route_methods.get(path)
     if expected_method is None:
@@ -1340,6 +1341,14 @@ def _dispatch(
             image_base64=image_b64,
             mime_type=str(payload.get("mime_type") or payload.get("image_mime_type") or "image/jpeg"),
             file_name=str(payload.get("file_name") or ""),
+            system_date=payload.get("system_date"),
+        )
+        return HTTPStatus.OK, result
+
+    if path == "/api/ai/suggest-recipes":
+        function = _find_service(services, ("suggest_ai_recipes",))
+        result = function(
+            focus_food_name=str(payload.get("focus_food_name") or ""),
             system_date=payload.get("system_date"),
         )
         return HTTPStatus.OK, result
