@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { AlertCircle, Plus, Trash2, X } from 'lucide-react';
 import type {
   AreaType,
@@ -54,9 +54,25 @@ export function CatalogFormModal({
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<string, string>>>({});
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const initializedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!modalState.open) return;
+    if (!modalState.open) {
+      initializedKeyRef.current = null;
+      return;
+    }
+    const recId =
+      modalState.entity === 'category'
+        ? (modalState.record?.category_id ?? 'new')
+        : modalState.entity === 'unit'
+          ? (modalState.record?.unit_id ?? 'new')
+          : modalState.entity === 'location'
+            ? (modalState.record?.location_id ?? 'new')
+            : (modalState.record?.recipe_id ?? 'new');
+    const key = `${modalState.entity}:${recId}`;
+    if (initializedKeyRef.current === key) return;
+    initializedKeyRef.current = key;
+
     setFieldErrors({});
     setErrorMsg(null);
 

@@ -1,26 +1,34 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   Bell,
   Clock,
   Database,
+  ExternalLink,
   Flame,
   FolderCog,
   History,
   LayoutDashboard,
   Menu,
   Minus,
+  Monitor,
   Package,
+  Plus,
   Radio,
+  RefreshCw,
   RotateCcw,
+  Server,
   Settings,
+  Smartphone,
   Users,
   PanelBottomClose,
 } from 'lucide-react';
 import type { ServerStatusSnapshot } from '@food-mgmt/shared-sim';
+import type { AppRoleMode } from '../domain/app-role-mode';
 import type { DesktopScreenId } from '../state/useDesktopServer';
 
 interface WindowShellProps {
+  roleMode?: AppRoleMode;
   status: ServerStatusSnapshot;
   activeScreen: DesktopScreenId;
   sidebarCollapsed: boolean;
@@ -29,9 +37,12 @@ interface WindowShellProps {
   onToggleSidebar: () => void;
   onNavigate: (screen: DesktopScreenId) => void;
   onShiftDate: (deltaDays?: number, targetDate?: string | null, reset?: boolean) => void;
+  onQuickAddFood?: () => void;
+  onQuickRefresh?: () => void;
   onMinimizeToTray: () => void;
   onToggleTrayPopover: () => void;
   onRecoverDb: () => void;
+  onReconnectClient?: () => void;
   drawer?: ReactNode;
   children: ReactNode;
 }
@@ -43,7 +54,7 @@ interface NavItemDef {
   icon: typeof LayoutDashboard;
 }
 
-const NAV_ITEMS: NavItemDef[] = [
+const COMBINED_NAV_ITEMS: NavItemDef[] = [
   { id: 'DSK-01', label: 'Tổng quan & Server', group: 'main', icon: LayoutDashboard },
   { id: 'DSK-02', label: 'Đề xuất FEFO', group: 'main', icon: Flame },
   { id: 'DSK-03', label: 'Kho thực phẩm', group: 'main', icon: Package },
@@ -53,7 +64,23 @@ const NAV_ITEMS: NavItemDef[] = [
   { id: 'DSK-07', label: 'Cài đặt hệ thống', group: 'admin', icon: Settings },
 ];
 
+const WEB_CLIENT_NAV_ITEMS: NavItemDef[] = [
+  { id: 'DSK-01', label: 'Tổng quan Kho bếp', group: 'main', icon: LayoutDashboard },
+  { id: 'DSK-02', label: 'Đề xuất FEFO & Món', group: 'main', icon: Flame },
+  { id: 'DSK-03', label: 'Kho thực phẩm', group: 'main', icon: Package },
+  { id: 'DSK-04', label: 'Cảnh báo & Đi chợ', group: 'main', icon: Bell },
+  { id: 'DSK-05', label: 'Nhật ký kho', group: 'main', icon: History },
+  { id: 'DSK-06', label: 'Danh mục & Công thức', group: 'admin', icon: FolderCog },
+];
+
+const SERVER_CONSOLE_NAV_ITEMS: NavItemDef[] = [
+  { id: 'DSK-01', label: 'Giám sát Server & Clients', group: 'main', icon: Server },
+  { id: 'DSK-05', label: 'Nhật ký Giao dịch (Audit)', group: 'main', icon: History },
+  { id: 'DSK-07', label: 'Cài đặt & CSDL SQLite', group: 'main', icon: Settings },
+];
+
 export function WindowShell({
+  roleMode = 'combined-test',
   status,
   activeScreen,
   sidebarCollapsed,
@@ -62,20 +89,74 @@ export function WindowShell({
   onToggleSidebar,
   onNavigate,
   onShiftDate,
+  onQuickAddFood,
+  onQuickRefresh,
   onMinimizeToTray,
   onToggleTrayPopover,
   onRecoverDb,
+  onReconnectClient,
   drawer,
   children,
 }: WindowShellProps) {
+  const isWebClient = roleMode === 'web-client';
+  const isServerConsole = roleMode === 'server-console';
+  const isLivePort8080 =
+    typeof window !== 'undefined' && window.location?.port === '8080';
+  const [showTimeTools, setShowTimeTools] = useState<boolean>(() => !isLivePort8080);
+  const [liveClock, setLiveClock] = useState<string>(() => {
+    try {
+      return new Intl.DateTimeFormat('vi-VN', {
+        timeZone: status.system_config.timezone || 'Asia/Ho_Chi_Minh',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour12: false,
+      }).format(new Date());
+    } catch {
+      return new Date().toLocaleString('vi-VN');
+    }
+  });
+
+  useEffect(() => {
+    if (!isLivePort8080) return;
+    const formatNow = () => {
+      try {
+        return new Intl.DateTimeFormat('vi-VN', {
+          timeZone: status.system_config.timezone || 'Asia/Ho_Chi_Minh',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+          hour12: false,
+        }).format(new Date());
+      } catch {
+        return new Date().toLocaleString('vi-VN');
+      }
+    };
+    setLiveClock(formatNow());
+    const timer = window.setInterval(() => {
+      setLiveClock(formatNow());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isLivePort8080, status.system_config.timezone]);
   const activeClients = status.connected_clients.filter((c) => c.status === 'Connected').length;
   const alertCount = status.alerts_summary.total_alert_badge_count;
   const serverRunning = status.runtime.server_running;
   const dbHealthy = status.runtime.db_healthy;
   const isSimulated = status.system_config.use_simulated_date;
 
-  const mainNav = NAV_ITEMS.filter((i) => i.group === 'main');
-  const adminNav = NAV_ITEMS.filter((i) => i.group === 'admin');
+  const navSource = isWebClient
+    ? WEB_CLIENT_NAV_ITEMS
+    : isServerConsole
+      ? SERVER_CONSOLE_NAV_ITEMS
+      : COMBINED_NAV_ITEMS;
+  const mainNav = navSource.filter((i) => i.group === 'main');
+  const adminNav = navSource.filter((i) => i.group === 'admin');
 
   return (
     <div className="desktop-window-frame">
@@ -92,139 +173,283 @@ export function WindowShell({
           >
             <Menu size={16} />
           </button>
-          <span className="wb-app-name">Quản lý Thực phẩm Gia đình — SERVER</span>
+          <span className="wb-app-name">
+            {isWebClient
+              ? 'Kho Bếp Gia Đình — WEB CLIENT'
+              : isServerConsole
+                ? 'Quản lý Thực phẩm Gia đình — SERVER CONSOLE'
+                : 'Quản lý Thực phẩm Gia đình — SERVER'}
+          </span>
           <span className="wb-prototype-pill" data-testid="dsk-prototype-badge">
-            Prototype Giả lập Client–Server • CSDL Giả lập MySQL Schema
+            {isWebClient
+              ? `Kết nối TCP LAN · ${status.system_config.server_ip}:${status.system_config.server_port}`
+              : status.server_version.includes('python-sqlite')
+                ? `Python TCP Socket (Port ${status.system_config.server_port}) • SQLite 3NF (WAL)`
+                : 'Client–Server • CSDL SQLite 3NF Schema'}
           </span>
         </div>
 
         <div className="wb-titlebar-right">
-          <button
-            type="button"
-            className={`wb-listener-pill ${serverRunning ? 'is-running' : 'is-stopped'}`}
-            onClick={() => onNavigate('DSK-01')}
-            title="Đi tới bảng giám sát Server Listener"
-            data-testid="dsk-listener-pill"
-          >
-            <span className={`status-dot ${serverRunning ? 'dot-live' : 'dot-stopped'}`} />
-            <span className="mono-num">
-              {serverRunning
-                ? `Listening :${status.system_config.server_port} | ${activeClients} Clients`
-                : 'Server Stopped'}
-            </span>
-          </button>
+          {isWebClient ? (
+            <>
+              <button
+                type="button"
+                className={`wb-listener-pill ${serverRunning && !status.kicked_message ? 'is-running' : 'is-stopped'}`}
+                onClick={status.kicked_message || !serverRunning ? onReconnectClient : onQuickRefresh}
+                title={
+                  status.kicked_message || !serverRunning
+                    ? 'Đã ngắt kết nối — Bấm để kết nối lại với Server'
+                    : 'Trạng thái kết nối tới Python TCP Server — Bấm để làm mới'
+                }
+                data-testid="dsk-listener-pill"
+              >
+                <span className={`status-dot ${serverRunning && !status.kicked_message ? 'dot-live' : 'dot-stopped'}`} />
+                <span className="mono-num">
+                  {status.kicked_message
+                    ? 'Đã bị ngắt kết nối'
+                    : serverRunning
+                      ? `Đã kết nối :${status.system_config.server_port}`
+                      : 'Server tạm dừng'}
+                </span>
+              </button>
+              <a
+                href="/mobile/"
+                target="_blank"
+                rel="noreferrer"
+                className="wb-chrome-icon-btn"
+                style={{ width: 'auto', padding: '0 8px', gap: 5, fontSize: 11, textDecoration: 'none' }}
+                title="Mở bản Mobile Client"
+              >
+                <Smartphone size={13} />
+                <span>Mobile</span>
+              </a>
+              <a
+                href="/server"
+                target="_blank"
+                rel="noreferrer"
+                className="wb-chrome-icon-btn"
+                style={{ width: 'auto', padding: '0 8px', gap: 5, fontSize: 11, textDecoration: 'none' }}
+                title="Mở giao diện Giám sát & Điều khiển Server riêng"
+              >
+                <Server size={13} />
+                <span>Server Console</span>
+              </a>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className={`wb-listener-pill ${serverRunning ? 'is-running' : 'is-stopped'}`}
+                onClick={() => onNavigate('DSK-01')}
+                title="Đi tới bảng giám sát Server Listener"
+                data-testid="dsk-listener-pill"
+              >
+                <span className={`status-dot ${serverRunning ? 'dot-live' : 'dot-stopped'}`} />
+                <span className="mono-num">
+                  {serverRunning
+                    ? `Listening :${status.system_config.server_port} | ${activeClients} Clients`
+                    : 'Server Stopped'}
+                </span>
+              </button>
 
-          <button
-            type="button"
-            className="wb-chrome-icon-btn"
-            onClick={() => onNavigate('DSK-07')}
-            title="Cài đặt hệ thống (Ctrl+,)"
-            aria-label="Mở cài đặt hệ thống"
-          >
-            <Settings size={15} />
-          </button>
+              {isServerConsole ? (
+                <>
+                  <a
+                    href="/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="wb-chrome-icon-btn"
+                    style={{ width: 'auto', padding: '0 8px', gap: 5, fontSize: 11, textDecoration: 'none' }}
+                    title="Mở Web Client cho người dùng máy tính"
+                  >
+                    <Monitor size={13} />
+                    <span>Web Client</span>
+                  </a>
+                  <a
+                    href="/mobile/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="wb-chrome-icon-btn"
+                    style={{ width: 'auto', padding: '0 8px', gap: 5, fontSize: 11, textDecoration: 'none' }}
+                    title="Mở Mobile Client"
+                  >
+                    <Smartphone size={13} />
+                    <span>Mobile</span>
+                  </a>
+                </>
+              ) : null}
 
-          <button
-            type="button"
-            className="wb-chrome-icon-btn"
-            onClick={onMinimizeToTray}
-            title="Thu gọn xuống Khay hệ thống (chạy nền)"
-            aria-label="Thu gọn cửa sổ xuống khay hệ thống"
-            data-testid="dsk-minimize-tray-btn"
-          >
-            <Minus size={15} />
-          </button>
+              <button
+                type="button"
+                className="wb-chrome-icon-btn"
+                onClick={() => onNavigate('DSK-07')}
+                title="Cài đặt hệ thống (Ctrl+,)"
+                aria-label="Mở cài đặt hệ thống"
+              >
+                <Settings size={15} />
+              </button>
+
+              <button
+                type="button"
+                className="wb-chrome-icon-btn"
+                onClick={onMinimizeToTray}
+                title="Thu gọn xuống Khay hệ thống (chạy nền)"
+                aria-label="Thu gọn cửa sổ xuống khay hệ thống"
+                data-testid="dsk-minimize-tray-btn"
+              >
+                <Minus size={15} />
+              </button>
+            </>
+          )}
         </div>
       </header>
 
-      {/* 2. System Time & Simulation Bar (38px) */}
-      <div className="wb-simbar" role="region" aria-label="Thanh thời gian hệ thống và mô phỏng FEFO">
+      {/* 2. System Time & Quick Action Bar */}
+      <div className="wb-simbar" role="region" aria-label="Thanh thời gian hệ thống và thao tác nhanh">
         <div className="simbar-left">
-          <span className="inline-icon-text t-meta">
-            <Clock size={14} />
-            <span>Múi giờ:</span>
-            <strong className="mono-num">{status.system_config.timezone}</strong>
-          </span>
-          <span className="simbar-divider" aria-hidden="true" />
+          {isLivePort8080 ? (
+            <>
+              <span className="inline-icon-text t-meta" title={`Múi giờ: ${status.system_config.timezone}`}>
+                <Clock size={14} />
+                <span>Giờ thực:</span>
+                <strong className="mono-num" style={{ color: 'var(--text-primary)' }}>
+                  {liveClock}
+                </strong>
+              </span>
+              <span className="simbar-divider" aria-hidden="true" />
+            </>
+          ) : (
+            <>
+              <span className="inline-icon-text t-meta">
+                <Clock size={14} />
+                <span>Múi giờ:</span>
+                <strong className="mono-num">{status.system_config.timezone}</strong>
+              </span>
+              <span className="simbar-divider" aria-hidden="true" />
+            </>
+          )}
           <span className="inline-icon-text">
-            <span className="t-meta">Ngày HT:</span>
+            <span className="t-meta">{isLivePort8080 ? 'Mốc FEFO:' : 'Ngày hệ thống:'}</span>
             <strong className="mono-num sim-date-value" data-testid="dsk-sim-effective-date">
               {status.effective_date}
             </strong>
-            <span className={`badge ${isSimulated ? 'badge-urgent' : 'badge-fresh'}`}>
-              {isSimulated ? 'Đang mô phỏng' : 'Ngày thực tế'}
-            </span>
+            {showTimeTools && !isWebClient ? (
+              <span className={`badge ${isSimulated ? 'badge-urgent' : 'badge-fresh'}`}>
+                {isSimulated ? 'Đang mô phỏng' : 'Ngày thực tế'}
+              </span>
+            ) : null}
           </span>
         </div>
 
         <div className="simbar-controls">
-          <span className="t-micro">Mô phỏng thời gian:</span>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm mono-num"
-            onClick={() => onShiftDate(-1)}
-            data-testid="dsk-sim-minus-1d"
-          >
-            -1d
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm mono-num"
-            onClick={() => onShiftDate(1)}
-            data-testid="dsk-sim-plus-1d"
-          >
-            +1d
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm mono-num"
-            onClick={() => onShiftDate(3)}
-            data-testid="dsk-sim-plus-3d"
-          >
-            +3d
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm mono-num"
-            onClick={() => onShiftDate(7)}
-            data-testid="dsk-sim-plus-7d"
-          >
-            +7d
-          </button>
-          <input
-            type="date"
-            aria-label="Chọn ngày mô phỏng tùy chỉnh"
-            className="sim-date-input mono-num"
-            value={status.effective_date}
-            onChange={(e) => {
-              if (e.target.value) {
-                onShiftDate(undefined, e.target.value, false);
-              }
-            }}
-            data-testid="dsk-sim-date-input"
-          />
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => onShiftDate(undefined, undefined, true)}
-            title="Khôi phục mốc ngày demo mặc định (2026-11-11)"
-            data-testid="dsk-sim-reset"
-          >
-            <RotateCcw size={13} />
-            <span>Reset</span>
-          </button>
-          <button
-            type="button"
-            className={`btn btn-sm ${!isSimulated ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() =>
-              isSimulated
-                ? onShiftDate(undefined, null, false)
-                : onShiftDate(undefined, status.system_config.simulated_date, false)
-            }
-            data-testid="dsk-sim-realtime-toggle"
-          >
-            {isSimulated ? 'Dùng ngày thực' : 'Bật giả lập'}
-          </button>
+          {!isServerConsole && onQuickAddFood ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={onQuickAddFood}
+              title="Thêm thực phẩm mới (Alt+N)"
+              data-testid="dsk-topbar-add-food"
+            >
+              <Plus size={13} />
+              <span>Thêm thực phẩm</span>
+            </button>
+          ) : null}
+          {onQuickRefresh ? (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={onQuickRefresh}
+              title="Làm mới dữ liệu từ SQLite (Alt+R)"
+              data-testid="dsk-topbar-refresh"
+            >
+              <RefreshCw size={13} />
+              <span>Làm mới</span>
+            </button>
+          ) : null}
+          {!isWebClient ? (
+            <button
+              type="button"
+              className={`btn btn-sm ${showTimeTools ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setShowTimeTools((prev) => !prev)}
+              title="Mở/Ẩn thanh chỉnh ngày hệ thống (phục vụ demo FEFO nhảy hạn)"
+              data-testid="dsk-toggle-time-tools"
+            >
+              <Clock size={13} />
+              <span>{showTimeTools ? 'Ẩn chỉnh ngày' : 'Chỉnh ngày (Demo)'}</span>
+            </button>
+          ) : null}
+
+          {!isWebClient && showTimeTools ? (
+            <>
+              <span className="simbar-divider" aria-hidden="true" />
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm mono-num"
+                onClick={() => onShiftDate(-1)}
+                data-testid="dsk-sim-minus-1d"
+              >
+                -1d
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm mono-num"
+                onClick={() => onShiftDate(1)}
+                data-testid="dsk-sim-plus-1d"
+              >
+                +1d
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm mono-num"
+                onClick={() => onShiftDate(3)}
+                data-testid="dsk-sim-plus-3d"
+              >
+                +3d
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm mono-num"
+                onClick={() => onShiftDate(7)}
+                data-testid="dsk-sim-plus-7d"
+              >
+                +7d
+              </button>
+              <input
+                type="date"
+                aria-label="Chọn ngày hệ thống tùy chỉnh"
+                className="sim-date-input mono-num"
+                value={status.effective_date}
+                onChange={(e) => {
+                  if (e.target.value) {
+                    onShiftDate(undefined, e.target.value, false);
+                  }
+                }}
+                data-testid="dsk-sim-date-input"
+              />
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => onShiftDate(undefined, undefined, true)}
+                title="Khôi phục mốc ngày mặc định"
+                data-testid="dsk-sim-reset"
+              >
+                <RotateCcw size={13} />
+                <span>Reset</span>
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${!isSimulated ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() =>
+                  isSimulated
+                    ? onShiftDate(undefined, null, false)
+                    : onShiftDate(undefined, status.system_config.simulated_date, false)
+                }
+                data-testid="dsk-sim-realtime-toggle"
+              >
+                {isSimulated ? 'Ngày thực' : 'Ngày mốc'}
+              </button>
+            </>
+          ) : null}
         </div>
       </div>
 
@@ -262,62 +487,165 @@ export function WindowShell({
             })}
           </div>
 
-          <div className="sidebar-group-heading">
-            {!sidebarCollapsed ? <span>Quản trị</span> : <span aria-hidden="true">•••</span>}
-          </div>
+          {adminNav.length > 0 ? (
+            <>
+              <div className="sidebar-group-heading">
+                {!sidebarCollapsed ? (
+                  <span>{isWebClient ? 'Danh mục' : 'Quản trị'}</span>
+                ) : (
+                  <span aria-hidden="true">•••</span>
+                )}
+              </div>
 
-          <div className="sidebar-section">
-            {adminNav.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeScreen === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`sidebar-nav-btn ${isActive ? 'is-active' : ''}`}
-                  onClick={() => onNavigate(item.id)}
-                  title={sidebarCollapsed ? item.label : undefined}
-                  data-testid={`dsk-nav-${item.id}`}
+              <div className="sidebar-section">
+                {adminNav.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeScreen === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`sidebar-nav-btn ${isActive ? 'is-active' : ''}`}
+                      onClick={() => onNavigate(item.id)}
+                      title={sidebarCollapsed ? item.label : undefined}
+                      data-testid={`dsk-nav-${item.id}`}
+                    >
+                      <Icon size={18} className="nav-icon" />
+                      {!sidebarCollapsed ? <span className="nav-label">{item.label}</span> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          ) : null}
+
+          {isServerConsole ? (
+            <>
+              <div className="sidebar-group-heading">
+                {!sidebarCollapsed ? <span>Mở Ứng dụng Client</span> : <span aria-hidden="true">•••</span>}
+              </div>
+              <div className="sidebar-section">
+                <a
+                  href="/"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="sidebar-nav-btn"
+                  style={{ textDecoration: 'none' }}
+                  title="Mở giao diện Web Client cho máy tính (PC)"
                 >
-                  <Icon size={18} className="nav-icon" />
-                  {!sidebarCollapsed ? <span className="nav-label">{item.label}</span> : null}
-                </button>
-              );
-            })}
-          </div>
+                  <Monitor size={18} className="nav-icon" />
+                  {!sidebarCollapsed ? (
+                    <span className="nav-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <span>Web Client (PC)</span>
+                      <ExternalLink size={12} />
+                    </span>
+                  ) : null}
+                </a>
+                <a
+                  href="/mobile/"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="sidebar-nav-btn"
+                  style={{ textDecoration: 'none' }}
+                  title="Mở giao diện Mobile Client cho điện thoại"
+                >
+                  <Smartphone size={18} className="nav-icon" />
+                  {!sidebarCollapsed ? (
+                    <span className="nav-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <span>Mobile Client</span>
+                      <ExternalLink size={12} />
+                    </span>
+                  ) : null}
+                </a>
+              </div>
+            </>
+          ) : null}
 
           {!sidebarCollapsed ? (
             <div className="sidebar-footer-hints">
-              <div className="hint-line">
-                <kbd>Ctrl+N</kbd> <span>Thêm thực phẩm</span>
-              </div>
-              <div className="hint-line">
-                <kbd>F5</kbd> <span>Làm mới dữ liệu</span>
-              </div>
-              <div className="hint-line">
+              {!isServerConsole ? (
+                <button
+                  type="button"
+                  className="hint-line"
+                  style={{ background: 'transparent', border: 'none', padding: 0, cursor: 'pointer', color: 'inherit', width: '100%', textAlign: 'left' }}
+                  onClick={onQuickAddFood}
+                  title="Bấm hoặc nhấn Alt+N để thêm thực phẩm mới"
+                >
+                  <kbd>Alt+N</kbd> <span>Thêm thực phẩm</span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="hint-line"
+                style={{ background: 'transparent', border: 'none', padding: 0, cursor: 'pointer', color: 'inherit', width: '100%', textAlign: 'left' }}
+                onClick={onQuickRefresh}
+                title="Bấm hoặc nhấn Alt+R để làm mới dữ liệu"
+              >
+                <kbd>Alt+R</kbd> <span>Làm mới dữ liệu</span>
+              </button>
+              <button
+                type="button"
+                className="hint-line"
+                style={{ background: 'transparent', border: 'none', padding: 0, cursor: 'pointer', color: 'inherit', width: '100%', textAlign: 'left' }}
+                onClick={onToggleSidebar}
+                title="Bấm hoặc nhấn Ctrl+B để ẩn/hiện Sidebar"
+              >
                 <kbd>Ctrl+B</kbd> <span>Ẩn/Hiện Sidebar</span>
-              </div>
+              </button>
             </div>
           ) : null}
         </nav>
 
         <main className="wb-workspace">
+          {isWebClient && (status.kicked_message || !serverRunning) ? (
+            <div className="global-db-error-banner" role="alert" data-testid="dsk-client-disconnected-banner">
+              <div className="inline-icon-text">
+                <AlertTriangle size={16} />
+                <div>
+                  <strong>
+                    {status.kicked_message ? 'Phiên kết nối đã bị ngắt:' : 'Server đang tạm dừng:'}
+                  </strong>{' '}
+                  {status.kicked_message ||
+                    'TCP Server (:8080) đang tạm dừng từ Server Console — mọi thao tác kho đang bị khóa.'}
+                </div>
+              </div>
+              {onReconnectClient ? (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={onReconnectClient}
+                >
+                  Kết nối lại
+                </button>
+              ) : null}
+            </div>
+          ) : null}
           {!dbHealthy || dbErrorMessage ? (
             <div className="global-db-error-banner" role="alert" data-testid="dsk-db-error-banner">
               <div className="inline-icon-text">
                 <AlertTriangle size={16} />
                 <div>
-                  <strong>Lỗi kết nối CSDL MySQL (food_management):</strong>{' '}
-                  {dbErrorMessage || 'Dịch vụ CSDL giả lập đang ngoại tuyến — mọi thao tác kho bị khóa.'}
+                  <strong>Lỗi kết nối CSDL SQLite (food_management):</strong>{' '}
+                  {dbErrorMessage || 'Dịch vụ CSDL đang ngoại tuyến — mọi thao tác kho bị khóa.'}
                 </div>
               </div>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={onRecoverDb}
-              >
-                Kết nối lại CSDL
-              </button>
+              {isWebClient ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={onQuickRefresh}
+                >
+                  Thử tải lại
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={onRecoverDb}
+                >
+                  Kết nối lại CSDL
+                </button>
+              )}
             </div>
           ) : null}
           {children}
@@ -328,51 +656,93 @@ export function WindowShell({
 
       {/* 4. Bottom Status Bar (26px) */}
       <footer className="wb-statusbar">
-        <div className="statusbar-left">
-          <span
-            className={`statusbar-item ${dbHealthy ? 'is-healthy' : 'is-error'}`}
-            data-testid="dsk-statusbar-db"
-          >
-            <Database size={12} />
-            <span>DB: {dbHealthy ? 'MySQL Connected (Sim)' : 'MySQL Disconnected'}</span>
-          </span>
-          <span className="statusbar-sep" aria-hidden="true" />
-          <span className="statusbar-item" data-testid="dsk-statusbar-clients">
-            <Users size={12} />
-            <span className="mono-num">Active Clients: {activeClients}</span>
-          </span>
-          <span className="statusbar-sep" aria-hidden="true" />
-          <button
-            type="button"
-            className={`statusbar-btn ${alertCount > 0 ? 'has-alerts' : ''}`}
-            onClick={() => onNavigate('DSK-04')}
-            data-testid="dsk-statusbar-alerts"
-          >
-            <Bell size={12} />
-            <span className="mono-num">Cảnh báo: {alertCount}</span>
-          </button>
-        </div>
+        {isWebClient ? (
+          <>
+            <div className="statusbar-left">
+              <span
+                className={`statusbar-item ${serverRunning && dbHealthy ? 'is-healthy' : 'is-error'}`}
+                data-testid="dsk-statusbar-db"
+              >
+                <Radio size={12} />
+                <span className="mono-num">
+                  Server: {status.system_config.server_ip}:{status.system_config.server_port} (
+                  {serverRunning && dbHealthy ? 'Online' : 'Offline'})
+                </span>
+              </span>
+              <span className="statusbar-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className={`statusbar-btn ${alertCount > 0 ? 'has-alerts' : ''}`}
+                onClick={() => onNavigate('DSK-04')}
+                data-testid="dsk-statusbar-alerts"
+              >
+                <Bell size={12} />
+                <span className="mono-num">Cảnh báo: {alertCount}</span>
+              </button>
+            </div>
 
-        <div className="statusbar-right">
-          <button
-            type="button"
-            className={`statusbar-btn ${trayPopoverOpen ? 'is-active' : ''}`}
-            onClick={onToggleTrayPopover}
-            data-testid="dsk-tray-toggle-btn"
-          >
-            <Radio size={12} />
-            <span>Khay hệ thống (DSK-M06)</span>
-          </button>
-          <span className="statusbar-sep" aria-hidden="true" />
-          <button
-            type="button"
-            className="statusbar-btn"
-            onClick={onMinimizeToTray}
-          >
-            <PanelBottomClose size={12} />
-            <span>Thu gọn Tray</span>
-          </button>
-        </div>
+            <div className="statusbar-right">
+              <span className="statusbar-item">
+                <span>Web Client (PC) · Đồng bộ Realtime SSE</span>
+              </span>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="statusbar-left">
+              <span
+                className={`statusbar-item ${dbHealthy ? 'is-healthy' : 'is-error'}`}
+                data-testid="dsk-statusbar-db"
+              >
+                <Database size={12} />
+                <span>
+                  DB:{' '}
+                  {dbHealthy
+                    ? status.server_version.includes('python-sqlite')
+                      ? 'SQLite 3NF Connected (WAL)'
+                      : 'SQLite 3NF Ready'
+                    : 'SQLite Disconnected'}
+                </span>
+              </span>
+              <span className="statusbar-sep" aria-hidden="true" />
+              <span className="statusbar-item" data-testid="dsk-statusbar-clients">
+                <Users size={12} />
+                <span className="mono-num">Connected Clients: {activeClients}</span>
+              </span>
+              <span className="statusbar-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className={`statusbar-btn ${alertCount > 0 ? 'has-alerts' : ''}`}
+                onClick={() => onNavigate('DSK-04')}
+                data-testid="dsk-statusbar-alerts"
+              >
+                <Bell size={12} />
+                <span className="mono-num">Cảnh báo: {alertCount}</span>
+              </button>
+            </div>
+
+            <div className="statusbar-right">
+              <button
+                type="button"
+                className={`statusbar-btn ${trayPopoverOpen ? 'is-active' : ''}`}
+                onClick={onToggleTrayPopover}
+                data-testid="dsk-tray-toggle-btn"
+              >
+                <Radio size={12} />
+                <span>Khay hệ thống (DSK-M06)</span>
+              </button>
+              <span className="statusbar-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className="statusbar-btn"
+                onClick={onMinimizeToTray}
+              >
+                <PanelBottomClose size={12} />
+                <span>Thu gọn Tray</span>
+              </button>
+            </div>
+          </>
+        )}
       </footer>
     </div>
   );

@@ -1,6 +1,14 @@
 import { listAiScanPresets, runSimulatedAiScan } from '../data/ai-scan-presets';
 import { createInitialDatabaseState } from '../data/sql-seed-dataset';
-import { formatIsoTimestampInTimezone } from '../domain/calendar-date';
+import { formatIsoTimestampInTimezone, getTodayInTimezone, shiftIsoDate } from '../domain/calendar-date';
+import {
+  fetchPythonHydratedState,
+  getPythonApiBase,
+  isRealBrowserEnvironment,
+  mapPythonErrorToProtocolError,
+  pythonApiRequest,
+  type PythonRuntimeControlPayload,
+} from './python-live-bridge';
 import type {
   AiScanPreset,
   CatalogBundle,
@@ -161,6 +169,18 @@ export class SimulatedServerNode {
   private readonly pushListeners = new Set<(event: ServerPushEvent) => void>();
   private broadcastChannel: BroadcastChannel | null = null;
 
+  private pythonLiveEnabled = false;
+  private sseSource: EventSource | null = null;
+  private statusPollTimer: ReturnType<typeof setInterval> | null = null;
+  private pythonSyncPromise: Promise<boolean> | null = null;
+  private pendingPythonResync = false;
+  private pendingPythonEmitPush = false;
+  private pendingPythonPushSummary: string | undefined = undefined;
+  private liveClientsVersion = 0;
+  private wifiSsid = '';
+  private kickedByServerMessage: string | null = null;
+  private lastCookRecipeSummary: { deducted_count: number; skipped_missing: number } | null = null;
+
   constructor(options: SimulatedServerNodeOptions = {}) {
     this.persistToStorage = options.persistToStorage ?? true;
     const prefix = options.storageKeyPrefix ? `${options.storageKeyPrefix}_` : '';
@@ -176,8 +196,454 @@ export class SimulatedServerNode {
     this.connectedClients = loadedRuntime?.connected_clients ?? initialRt.connected_clients;
     this.packetLogs = loadedRuntime?.packet_logs ?? initialRt.packet_logs;
 
-    if (options.enableBroadcastChannel && typeof BroadcastChannel !== 'undefined') {
+    const livePort8080 = isRealBrowserEnvironment() && window.location?.port === '8080';
+    if (livePort8080) {
+      this.runtime.simulated_latency_ms = 0;
+    }
+
+    if (options.enableBroadcastChannel && !livePort8080 && typeof BroadcastChannel !== 'undefined') {
       this.attachBroadcastChannel();
+    }
+
+    if (isRealBrowserEnvironment()) {
+      void this.initPythonLiveBridge();
+    }
+  }
+
+  private async initPythonLiveBridge(): Promise<void> {
+    // Attach SSE immediately so no client_connected/network_changed events are missed during initial load
+    this.attachPythonSse();
+    const ok = await this.syncFromPythonServer(false);
+    if (!ok) return;
+    this.pythonLiveEnabled = true;
+    this.runtime.simulated_latency_ms = 0;
+    // Remove mock prototype init packet rows so Packet Log reflects 100% live Python TCP/SSE traffic
+    this.packetLogs = this.packetLogs.filter((p) => !p.id.startsWith('pkt-init-'));
+    this.appendPacketLog({
+      direction: 'SERVER->PUSH',
+      device: 'Python TCP Server (SQLite)',
+      action: 'PYTHON_BRIDGE_CONNECTED',
+      status: 'OK',
+      latency_ms: 2,
+      payload_summary: `Kết nối trực tiếp Python TCP Socket + SQLite 3NF WAL tại ${this.db.system_config.server_ip}:${this.db.system_config.server_port}${this.wifiSsid ? ` (Wi-Fi: ${this.wifiSsid})` : ''}`,
+    });
+    this.emitPushEvent({
+      type: 'INVENTORY_CHANGED',
+      timestamp: this.nowFormatted(),
+      source_device: 'Python TCP Server',
+      summary: 'Đã nạp dữ liệu thực tế từ CSDL SQLite (Port 8080)',
+    });
+    this.notifyStatusSubscribers();
+  }
+
+  private async syncFromPythonServer(emitPush = false, pushSummary?: string): Promise<boolean> {
+    if (this.pythonSyncPromise) {
+      this.pendingPythonResync = true;
+      if (emitPush) {
+        this.pendingPythonEmitPush = true;
+        this.pendingPythonPushSummary = pushSummary ?? this.pendingPythonPushSummary;
+      }
+      return this.pythonSyncPromise;
+    }
+    this.pythonSyncPromise = (async () => {
+      try {
+        const clientsVerBefore = this.liveClientsVersion;
+        const res = await fetchPythonHydratedState(this.db);
+        if (!res.ok || !res.db) return false;
+        this.db = res.db;
+        this.pythonLiveEnabled = true;
+        this.runtime.simulated_latency_ms = 0;
+        if (typeof res.statusPayload?.wifi_ssid === 'string') {
+          this.wifiSsid = res.statusPayload.wifi_ssid;
+        }
+        if (res.statusPayload?.runtime_control) {
+          this.applyLiveRuntimeControl(res.statusPayload.runtime_control, false);
+        }
+        // Only apply HTTP connected_clients if no newer real-time SSE clients_changed arrived mid-flight
+        if (Array.isArray(res.connectedClients) && this.liveClientsVersion === clientsVerBefore) {
+          this.connectedClients = res.connectedClients;
+        }
+        this.persistState();
+        if (emitPush) {
+          this.emitPushEvent({
+            type: 'INVENTORY_CHANGED',
+            timestamp: this.nowFormatted(),
+            source_device: 'Python TCP Server',
+            summary: pushSummary ?? 'Đồng bộ dữ liệu thời gian thực từ SQLite',
+          });
+          this.emitPushEvent({
+            type: 'ALERTS_UPDATED',
+            timestamp: this.nowFormatted(),
+            source_device: 'Python TCP Server',
+            summary: 'Cập nhật lại FEFO và Cảnh báo từ SQLite',
+          });
+        }
+        this.notifyStatusSubscribers();
+        return true;
+      } finally {
+        this.pythonSyncPromise = null;
+        if (this.pendingPythonResync) {
+          const nextEmit = this.pendingPythonEmitPush;
+          const nextSummary = this.pendingPythonPushSummary;
+          this.pendingPythonResync = false;
+          this.pendingPythonEmitPush = false;
+          this.pendingPythonPushSummary = undefined;
+          void this.syncFromPythonServer(nextEmit, nextSummary);
+        }
+      }
+    })();
+    return this.pythonSyncPromise;
+  }
+
+  private applyLiveRuntimeControl(ctrl: PythonRuntimeControlPayload, emitStatusPush = true): void {
+    const prevRunning = this.runtime.server_running;
+    if (typeof ctrl.server_running === 'boolean') {
+      this.runtime.server_running = ctrl.server_running;
+    }
+    if (typeof ctrl.db_healthy === 'boolean') {
+      this.runtime.db_healthy = ctrl.db_healthy;
+    }
+    if (typeof ctrl.force_next_error === 'string') {
+      const m = ctrl.force_next_error.trim().toUpperCase();
+      if (
+        m === 'NONE' ||
+        m === 'TIMEOUT' ||
+        m === 'NETWORK_DROP' ||
+        m === 'DB_ERROR' ||
+        m === 'CONFLICT_STALE_STOCK'
+      ) {
+        this.runtime.force_next_error = m;
+      }
+    }
+    if (emitStatusPush && prevRunning !== this.runtime.server_running) {
+      this.emitPushEvent({
+        type: 'SERVER_STATUS_CHANGED',
+        timestamp: this.nowFormatted(),
+        source_device: 'Server Console',
+        summary: this.runtime.server_running
+          ? 'Desktop Server đã khởi động lại'
+          : 'Desktop Server đã tạm dừng',
+      });
+    }
+  }
+
+  private customDeviceLabel: string | null = null;
+  private activeSseClientId: string | null = null;
+
+  public disconnectPythonSse(): void {
+    const cid = this.activeSseClientId;
+    this.activeSseClientId = null;
+    if (this.sseSource) {
+      this.sseSource.close();
+      this.sseSource = null;
+    }
+    if (cid && isRealBrowserEnvironment()) {
+      void pythonApiRequest('POST', '/api/system/disconnect-client', { client_id: cid });
+    }
+  }
+
+  public async reconnectToPythonServer(deviceLabel?: string): Promise<boolean> {
+    if (deviceLabel && deviceLabel.trim()) {
+      this.customDeviceLabel = deviceLabel.trim();
+    }
+    if (!isRealBrowserEnvironment()) {
+      this.kickedByServerMessage = null;
+      this.notifyStatusSubscribers();
+      return true;
+    }
+    const st = await pythonApiRequest<{
+      runtime_control?: PythonRuntimeControlPayload;
+    }>('GET', '/api/status');
+    if (!st.ok || !st.data) {
+      return false;
+    }
+    if (st.data.runtime_control) {
+      this.applyLiveRuntimeControl(st.data.runtime_control, false);
+    }
+    if (!this.runtime.server_running) {
+      this.notifyStatusSubscribers();
+      return false;
+    }
+    const wasKicked = this.kickedByServerMessage !== null;
+    this.kickedByServerMessage = null;
+    const sseClosed =
+      !this.sseSource ||
+      (typeof EventSource !== 'undefined' && this.sseSource.readyState === EventSource.CLOSED);
+    if (wasKicked || sseClosed || Boolean(deviceLabel && deviceLabel.trim())) {
+      if (this.sseSource) {
+        this.sseSource.close();
+        this.sseSource = null;
+      }
+      this.attachPythonSse();
+    }
+    await this.syncFromPythonServer(true, 'Đã kết nối lại với Python TCP Server');
+    this.notifyStatusSubscribers();
+    return true;
+  }
+
+  private applyLiveClientsList(rawClients: unknown): void {
+    if (!Array.isArray(rawClients)) return;
+    this.liveClientsVersion += 1;
+    this.connectedClients = rawClients.map((c: Record<string, unknown>) => ({
+      client_id: String(c.client_id ?? ''),
+      device_name: String(c.device_name ?? 'Client'),
+      ip_address: String(c.ip_address ?? '127.0.0.1'),
+      connected_at: String(c.connected_at ?? ''),
+      last_seen_at: String(c.last_seen_at ?? ''),
+      status: c.status === 'Disconnected' ? 'Disconnected' : 'Connected',
+    }));
+  }
+
+  private async refreshLiveStatusOnly(): Promise<void> {
+    const clientsVerBefore = this.liveClientsVersion;
+    const res = await pythonApiRequest<{
+      lan_ip?: string;
+      wifi_ssid?: string;
+      connected_clients?: unknown;
+    }>('GET', '/api/status');
+    if (!res.ok || !res.data) return;
+    let changed = false;
+    if (typeof res.data.lan_ip === 'string' && res.data.lan_ip.trim() && res.data.lan_ip.trim() !== this.db.system_config.server_ip) {
+      this.db.system_config.server_ip = res.data.lan_ip.trim();
+      changed = true;
+    }
+    if (typeof res.data.wifi_ssid === 'string' && res.data.wifi_ssid !== this.wifiSsid) {
+      this.wifiSsid = res.data.wifi_ssid;
+      changed = true;
+    }
+    if (Array.isArray(res.data.connected_clients) && this.liveClientsVersion === clientsVerBefore) {
+      const prevSig = JSON.stringify(this.connectedClients);
+      this.applyLiveClientsList(res.data.connected_clients);
+      if (JSON.stringify(this.connectedClients) !== prevSig) {
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.notifyStatusSubscribers();
+    }
+  }
+
+  private attachPythonSse(): void {
+    if (this.sseSource || typeof EventSource === 'undefined') return;
+    try {
+      const pathname = typeof window !== 'undefined' ? (window.location?.pathname ?? '/') : '/';
+      const isMobilePath = pathname.startsWith('/mobile');
+      const isServerPath = pathname.startsWith('/server') || pathname.startsWith('/admin');
+      const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '').toLowerCase() : '';
+      const params =
+        typeof window !== 'undefined' ? new URLSearchParams(window.location?.search ?? '') : null;
+      const queryDevice = params?.get('device')?.trim() || '';
+      let deviceLabel = queryDevice || 'Web Client (PC)';
+      let role: 'client' | 'server' = 'client';
+      let prefix = 'web';
+      if (isMobilePath) {
+        prefix = 'mob';
+        const nativeApkDevice =
+          typeof window !== 'undefined'
+            ? (
+                window as unknown as {
+                  AndroidBridge?: { getDeviceLabel?: () => string };
+                }
+              ).AndroidBridge?.getDeviceLabel?.()
+            : '';
+        if (this.customDeviceLabel) deviceLabel = this.customDeviceLabel;
+        else if (nativeApkDevice && nativeApkDevice.trim()) deviceLabel = nativeApkDevice.trim();
+        else if (ua.includes('iphone')) deviceLabel = 'iPhone (Mobile Client)';
+        else if (ua.includes('ipad')) deviceLabel = 'iPad (Mobile Client)';
+        else if (ua.includes('android')) deviceLabel = 'Android (Mobile Client)';
+        else deviceLabel = 'Mobile Client (Trình duyệt)';
+      } else if (isServerPath) {
+        prefix = 'srv';
+        role = 'server';
+        deviceLabel = 'Server Console';
+      }
+      const cid = `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
+      this.activeSseClientId = cid;
+      const sseUrl = `${getPythonApiBase()}/api/events?client_id=${encodeURIComponent(cid)}&device=${encodeURIComponent(deviceLabel)}&role=${role}`;
+      const es = new EventSource(sseUrl);
+      this.sseSource = es;
+
+      es.addEventListener('connected', (evt: MessageEvent) => {
+        try {
+          const parsed = JSON.parse(String(evt.data || '{}')) as {
+            connected_clients?: unknown;
+            lan_ip?: string;
+            wifi_ssid?: string;
+            runtime_control?: PythonRuntimeControlPayload;
+          };
+          if (Array.isArray(parsed.connected_clients)) {
+            this.applyLiveClientsList(parsed.connected_clients);
+          }
+          if (typeof parsed.lan_ip === 'string' && parsed.lan_ip.trim()) {
+            this.db.system_config.server_ip = parsed.lan_ip.trim();
+          }
+          if (typeof parsed.wifi_ssid === 'string') {
+            this.wifiSsid = parsed.wifi_ssid;
+          }
+          if (parsed.runtime_control) {
+            this.applyLiveRuntimeControl(parsed.runtime_control, false);
+          }
+          this.notifyStatusSubscribers();
+        } catch {
+          // ignore
+        }
+      });
+
+      es.addEventListener('kicked', (evt: MessageEvent) => {
+        let msg = 'Phiên của bạn đã bị ngắt kết nối từ Server Console.';
+        try {
+          const parsed = JSON.parse(String(evt.data || '{}')) as { message?: string };
+          if (parsed.message) msg = parsed.message;
+        } catch {
+          // ignore
+        }
+        // Close SSE immediately so browser EventSource does NOT auto-reconnect behind the scenes
+        if (this.sseSource) {
+          this.sseSource.close();
+          this.sseSource = null;
+        }
+        this.kickedByServerMessage = msg;
+        this.appendPacketLog({
+          direction: 'SERVER->PUSH',
+          device: 'Server Console',
+          action: 'CLIENT_KICKED',
+          status: 'ERROR',
+          latency_ms: 1,
+          payload_summary: msg,
+        });
+        this.emitPushEvent({
+          type: 'CLIENT_DISCONNECTED',
+          timestamp: this.nowFormatted(),
+          source_device: 'Server Console',
+          summary: msg,
+          target_client_id: '*',
+        });
+        this.notifyStatusSubscribers();
+      });
+
+      es.addEventListener('runtime_changed', (evt: MessageEvent) => {
+        try {
+          const parsed = JSON.parse(String(evt.data || '{}')) as {
+            action?: string;
+            fault?: string;
+            path?: string;
+            runtime_control?: PythonRuntimeControlPayload;
+          };
+          if (parsed.runtime_control) {
+            this.applyLiveRuntimeControl(parsed.runtime_control, true);
+          }
+          if (parsed.action === 'fault_triggered') {
+            this.appendPacketLog({
+              direction: 'SERVER->CLIENT',
+              device: 'Fault Injector',
+              action: `FAULT:${parsed.fault || 'ERROR'}`,
+              status: 'ERROR',
+              latency_ms: 1,
+              payload_summary: `Đã kích hoạt tiêm lỗi ${parsed.fault} cho yêu cầu ${parsed.path || '/api/...'}`,
+            });
+          } else {
+            this.appendPacketLog({
+              direction: 'SERVER->PUSH',
+              device: 'Server Console',
+              action: 'RUNTIME_CONTROL',
+              status: this.runtime.server_running && this.runtime.db_healthy ? 'PUSH' : 'ERROR',
+              latency_ms: 1,
+              payload_summary: `Listener=${this.runtime.server_running ? 'ON' : 'PAUSED'} · DB=${this.runtime.db_healthy ? 'OK' : 'DOWN'} · Fault=${this.runtime.force_next_error}`,
+            });
+          }
+          this.notifyStatusSubscribers();
+        } catch {
+          void this.refreshLiveStatusOnly();
+        }
+      });
+
+      es.addEventListener('clients_changed', (evt: MessageEvent) => {
+        try {
+          const parsed = JSON.parse(String(evt.data || '{}')) as {
+            action?: string;
+            device_name?: string;
+            ip_address?: string;
+            connected_clients?: unknown;
+          };
+          if (Array.isArray(parsed.connected_clients)) {
+            this.applyLiveClientsList(parsed.connected_clients);
+          }
+          const isJoin = parsed.action === 'client_connected';
+          const ipLabel = parsed.ip_address ? ` (${parsed.ip_address})` : '';
+          this.appendPacketLog({
+            direction: 'SERVER->PUSH',
+            device: parsed.device_name || 'Client LAN',
+            action: isJoin ? 'CLIENT_CONNECTED' : 'CLIENT_DISCONNECTED',
+            status: isJoin ? 'OK' : 'ERROR',
+            latency_ms: 1,
+            payload_summary: isJoin
+              ? `Vừa kết nối vào Server${ipLabel}`
+              : `Đã ngắt kết nối khỏi Server${ipLabel}`,
+          });
+          this.notifyStatusSubscribers();
+        } catch {
+          void this.syncFromPythonServer(false);
+        }
+      });
+
+      es.addEventListener('network_changed', (evt: MessageEvent) => {
+        try {
+          const parsed = JSON.parse(String(evt.data || '{}')) as {
+            lan_ip?: string;
+            wifi_ssid?: string;
+          };
+          if (typeof parsed.lan_ip === 'string' && parsed.lan_ip.trim()) {
+            this.db.system_config.server_ip = parsed.lan_ip.trim();
+          }
+          if (typeof parsed.wifi_ssid === 'string') {
+            this.wifiSsid = parsed.wifi_ssid;
+          }
+          this.appendPacketLog({
+            direction: 'SERVER->PUSH',
+            device: 'Network Watcher',
+            action: 'NETWORK_CHANGED',
+            status: 'PUSH',
+            latency_ms: 1,
+            payload_summary: `Tự cập nhật IP LAN mới: ${this.db.system_config.server_ip}:${this.db.system_config.server_port}${this.wifiSsid ? ` (Wi-Fi: ${this.wifiSsid})` : ''}`,
+          });
+          this.notifyStatusSubscribers();
+        } catch {
+          void this.syncFromPythonServer(false);
+        }
+      });
+
+      const onInventoryUpdated = (evt: MessageEvent) => {
+        let action = 'inventory_updated';
+        try {
+          const parsed = JSON.parse(String(evt.data || '{}')) as { action?: string };
+          if (parsed.action) action = parsed.action;
+        } catch {
+          // ignore
+        }
+        this.appendPacketLog({
+          direction: 'SERVER->PUSH',
+          device: 'Realtime SSE (/api/events)',
+          action: `SSE:${action}`,
+          status: 'PUSH',
+          latency_ms: 1,
+          payload_summary: `Phát sóng Realtime SSE từ Python TCP Server (${action})`,
+        });
+        void this.syncFromPythonServer(true, `Đồng bộ Realtime SSE: ${action}`);
+      };
+
+      es.addEventListener('inventory_updated', onInventoryUpdated);
+      es.addEventListener('INVENTORY_CHANGED', onInventoryUpdated);
+      es.addEventListener('DATE_CHANGED', onInventoryUpdated);
+
+      // On Server Console, keep live client timestamps & network info freshly reconciled every 4s
+      if (isServerPath && !this.statusPollTimer && typeof window !== 'undefined') {
+        setTimeout(() => void this.refreshLiveStatusOnly(), 800);
+        this.statusPollTimer = setInterval(() => {
+          void this.refreshLiveStatusOnly();
+        }, 4000);
+      }
+    } catch {
+      // Ignore SSE errors in unsupported environments
     }
   }
 
@@ -255,6 +721,14 @@ export class SimulatedServerNode {
   }
 
   public dispose(): void {
+    if (this.statusPollTimer) {
+      clearInterval(this.statusPollTimer);
+      this.statusPollTimer = null;
+    }
+    if (this.sseSource) {
+      this.sseSource.close();
+      this.sseSource = null;
+    }
     if (this.broadcastChannel) {
       this.broadcastChannel.close();
       this.broadcastChannel = null;
@@ -318,7 +792,9 @@ export class SimulatedServerNode {
       runtime: { ...this.runtime },
       system_config: { ...this.db.system_config },
       effective_date: resolveEffectiveDate(this.db.system_config),
-      server_version: SERVER_VERSION,
+      server_version: this.pythonLiveEnabled ? '1.0.0-python-sqlite' : SERVER_VERSION,
+      wifi_ssid: this.wifiSsid || undefined,
+      kicked_message: this.kickedByServerMessage,
       connected_clients: this.connectedClients.map((c) => ({ ...c })),
       packet_logs: this.packetLogs.map((l) => ({ ...l })),
       alerts_summary: calculateAlertsSummary(this.db),
@@ -350,21 +826,24 @@ export class SimulatedServerNode {
   // Runtime Server Simulation Controls
   public setServerRunning(running: boolean): void {
     this.runtime.server_running = running;
+    if (this.pythonLiveEnabled) {
+      void pythonApiRequest('POST', '/api/system/runtime-control', { server_running: running });
+    }
     this.appendPacketLog({
       direction: 'SERVER->PUSH',
-      device: 'Desktop Server',
+      device: 'Server Console',
       action: running ? 'SERVER_STARTED' : 'SERVER_STOPPED',
       status: running ? 'OK' : 'ERROR',
       latency_ms: 0,
       payload_summary: running
         ? `Listener lắng nghe tại ${this.db.system_config.server_ip}:${this.db.system_config.server_port}`
-        : 'Dịch vụ Server Listener đã tạm dừng — Mobile Client không thể ghi dữ liệu',
+        : 'Dịch vụ Server Listener đã tạm dừng — Client không thể thao tác kho',
     });
     this.persistState();
     this.emitPushEvent({
       type: 'SERVER_STATUS_CHANGED',
       timestamp: this.nowFormatted(),
-      source_device: 'Desktop Server',
+      source_device: 'Server Console',
       summary: running ? 'Desktop Server đã khởi động lại' : 'Desktop Server đã tạm dừng',
     });
     this.notifyStatusSubscribers();
@@ -372,15 +851,18 @@ export class SimulatedServerNode {
 
   public setDbHealthy(healthy: boolean): void {
     this.runtime.db_healthy = healthy;
+    if (this.pythonLiveEnabled) {
+      void pythonApiRequest('POST', '/api/system/runtime-control', { db_healthy: healthy });
+    }
     this.appendPacketLog({
       direction: 'SERVER->PUSH',
-      device: 'SQLite Engine (Sim)',
+      device: 'SQLite Engine',
       action: healthy ? 'DB_RECONNECTED' : 'DB_CONNECTION_LOST',
       status: healthy ? 'OK' : 'ERROR',
       latency_ms: 0,
       payload_summary: healthy
-        ? 'Kết nối CSDL food_management hoạt động bình thường'
-        : 'Mất kết nối CSDL SQLite giả lập — khóa mọi thao tác đọc/ghi kho',
+        ? 'Kết nối CSDL food_management.db hoạt động bình thường'
+        : 'Mất kết nối CSDL SQLite — khóa mọi thao tác đọc/ghi kho trên toàn bộ Client',
     });
     this.persistState();
     this.notifyStatusSubscribers();
@@ -396,6 +878,9 @@ export class SimulatedServerNode {
   public setForceNextError(mode: FaultInjectionMode, sticky = false): void {
     this.runtime.force_next_error = mode;
     this.stickyFault = sticky;
+    if (this.pythonLiveEnabled) {
+      void pythonApiRequest('POST', '/api/system/runtime-control', { force_next_error: mode });
+    }
     this.persistState();
     this.notifyStatusSubscribers();
   }
@@ -407,6 +892,12 @@ export class SimulatedServerNode {
   }
 
   public disconnectClient(clientId: string): void {
+    if (this.pythonLiveEnabled) {
+      void pythonApiRequest('POST', '/api/system/disconnect-client', { client_id: clientId }).then(() =>
+        this.syncFromPythonServer(false),
+      );
+      return;
+    }
     const target = this.connectedClients.find((c) => c.client_id === clientId);
     if (!target) return;
     target.status = 'Disconnected';
@@ -430,7 +921,50 @@ export class SimulatedServerNode {
     this.notifyStatusSubscribers();
   }
 
+  public async createDatabaseSnapshot(): Promise<{ ok: boolean; backup_path?: string; error?: string }> {
+    if (this.pythonLiveEnabled) {
+      const res = await pythonApiRequest<{ ok?: boolean; backup_path?: string; error?: string }>(
+        'POST',
+        '/api/system/snapshot',
+        {},
+      );
+      if (!res.ok) {
+        return { ok: false, error: res.error || 'Không thể tạo bản sao lưu SQLite.' };
+      }
+      const backupPath = String(res.data?.backup_path ?? 'database/seed_backup.db');
+      this.appendPacketLog({
+        direction: 'SERVER->PUSH',
+        device: 'Desktop Server',
+        action: 'CREATE_SNAPSHOT',
+        status: 'OK',
+        latency_ms: res.latency_ms,
+        payload_summary: `Đã tạo bản sao lưu SQLite Online Backup: ${backupPath}`,
+      });
+      this.notifyStatusSubscribers();
+      return { ok: true, backup_path: backupPath };
+    }
+    this.persistState();
+    return { ok: true, backup_path: 'localStorage snapshot' };
+  }
+
+  public async resetDatabaseToSeedAsync(): Promise<boolean> {
+    if (this.pythonLiveEnabled) {
+      const res = await pythonApiRequest('POST', '/api/system/reset', { force_from_seed: true });
+      if (!res.ok) return false;
+      await this.syncFromPythonServer(true, 'Đã khôi phục CSDL SQLite mẫu 1 chạm (Quick Reset)');
+      return true;
+    }
+    this.resetDatabaseToSeed();
+    return true;
+  }
+
   public resetDatabaseToSeed(): void {
+    if (this.pythonLiveEnabled) {
+      void pythonApiRequest('POST', '/api/system/reset', { force_from_seed: true }).then(() =>
+        this.syncFromPythonServer(true, 'Đã khôi phục CSDL SQLite mẫu 1 chạm (Quick Reset)'),
+      );
+      return;
+    }
     this.db = createInitialDatabaseState();
     const initialRt = createInitialRuntimeState();
     this.runtime = initialRt.runtime;
@@ -451,10 +985,17 @@ export class SimulatedServerNode {
     action: A,
     payload: ProtocolRequestMap[A]['req'],
   ): Promise<ServerResponse<ProtocolRequestMap[A]['res']>> {
+    const pathname = typeof window !== 'undefined' ? (window.location?.pathname ?? '/') : '/';
+    const isServerRoute = pathname.startsWith('/server') || pathname.startsWith('/admin');
+    const deviceLabel = this.pythonLiveEnabled
+      ? isServerRoute
+        ? 'Server Console'
+        : 'Web Client (PC)'
+      : 'Desktop Server';
     return this.dispatchInternal(action, payload, {
       source: 'desktop',
-      client_id: 'desktop-admin',
-      device_name: 'Desktop Server',
+      client_id: isServerRoute ? 'server-console' : 'web-client-pc',
+      device_name: deviceLabel,
     });
   }
 
@@ -504,18 +1045,34 @@ export class SimulatedServerNode {
   ): Promise<ServerResponse<ProtocolRequestMap[A]['res']>> {
     const requestId = `req-${Date.now()}-${this.seqCounter++}`;
     const startMs = Date.now();
-    const configuredLatency = caller.source === 'client' ? this.runtime.simulated_latency_ms : 0;
+    const configuredLatency =
+      !this.pythonLiveEnabled && caller.source === 'client'
+        ? this.runtime.simulated_latency_ms
+        : 0;
 
     if (configuredLatency > 0) {
       await delay(configuredLatency);
     }
 
-    // 1. Check Listener state for client calls
-    if (caller.source === 'client' && !this.runtime.server_running) {
+    // 0. If this client session was kicked by Server Console, block until explicit reconnect
+    if (this.pythonLiveEnabled && this.kickedByServerMessage && action !== 'PING_HANDSHAKE') {
       const elapsed = Date.now() - startMs;
       const err: ProtocolError = {
         code: 'SERVER_STOPPED',
-        message: 'Không thể kết nối tới Desktop Server. Dịch vụ Server Listener đang tạm dừng.',
+        message: this.kickedByServerMessage,
+      };
+      return this.failResponse(err, requestId, elapsed);
+    }
+
+    // 1. Check Listener state for client calls (including Web Client PC in live port 8080 mode)
+    const isClientRole =
+      caller.source === 'client' ||
+      (this.pythonLiveEnabled && caller.client_id !== 'server-console');
+    if (isClientRole && !this.runtime.server_running) {
+      const elapsed = Date.now() - startMs;
+      const err: ProtocolError = {
+        code: 'SERVER_STOPPED',
+        message: 'Không thể kết nối tới TCP Server. Dịch vụ Server Listener đang tạm dừng từ Server Console.',
       };
       this.appendPacketLog({
         direction: 'CLIENT->SERVER',
@@ -529,8 +1086,8 @@ export class SimulatedServerNode {
       return this.failResponse(err, requestId, elapsed);
     }
 
-    // 2. Check fault injection for client calls
-    if (caller.source === 'client' && this.runtime.force_next_error !== 'NONE') {
+    // 2. Check fault injection for client calls (in live Python mode, real faults are executed on Python TCP server!)
+    if (!this.pythonLiveEnabled && caller.source === 'client' && this.runtime.force_next_error !== 'NONE') {
       const fault = this.runtime.force_next_error;
       const faultAppliesToAction = fault !== 'CONFLICT_STALE_STOCK' || action === 'USE_FOOD';
       if (faultAppliesToAction && !this.stickyFault) {
@@ -649,7 +1206,91 @@ export class SimulatedServerNode {
       }
     }
 
-    // 4. Execute requested domain action
+    // 4. Forward write mutations (and explicit fault-probed reads / reconnects) to live Python TCP Server
+    if (this.pythonLiveEnabled) {
+      if (action === 'PING_HANDSHAKE') {
+        const hp = payload as ProtocolRequestMap['PING_HANDSHAKE']['req'];
+        const reconnected = await this.reconnectToPythonServer(hp?.device_name);
+        if (!reconnected) {
+          const elapsed = Math.max(1, Date.now() - startMs);
+          return this.failResponse(
+            {
+              code: 'SERVER_STOPPED',
+              message: this.runtime.server_running
+                ? 'Không thể kết nối tới Python TCP Server (:8080).'
+                : 'Server Listener đang tạm dừng từ Server Console. Vui lòng bật lại Server.',
+            },
+            requestId,
+            elapsed,
+          );
+        }
+      }
+
+      if (
+        !this.isPythonBackedMutation(action) &&
+        caller.client_id !== 'server-console' &&
+        this.runtime.force_next_error !== 'NONE' &&
+        this.runtime.force_next_error !== 'CONFLICT_STALE_STOCK' &&
+        (action === 'GET_ALERTS' || action === 'GET_FEFO_LIST' || action === 'SEARCH_FOOD_ITEMS')
+      ) {
+        const probeRes = await pythonApiRequest('GET', '/api/fefo', undefined, {
+          'X-Explicit-Action': '1',
+        });
+        if (!probeRes.ok) {
+          const elapsed = Math.max(1, Date.now() - startMs);
+          const probeErr = mapPythonErrorToProtocolError(
+            probeRes,
+            'NETWORK_DROP',
+            'Lỗi kết nối tới Python TCP Server.',
+          );
+          this.appendPacketLog({
+            direction: 'CLIENT->SERVER',
+            device: caller.device_name,
+            action,
+            status: 'ERROR',
+            latency_ms: elapsed,
+            payload_summary: probeErr.message,
+          });
+          this.notifyStatusSubscribers();
+          return this.failResponse(probeErr, requestId, elapsed);
+        }
+      }
+
+      const pyErr = await this.forwardMutationToPython(action, payload, caller.device_name);
+      if (pyErr) {
+        const elapsed = Math.max(1, Date.now() - startMs);
+        this.appendPacketLog({
+          direction: 'CLIENT->SERVER',
+          device: caller.device_name,
+          action,
+          status: 'ERROR',
+          latency_ms: elapsed,
+          payload_summary: pyErr.message,
+        });
+        this.notifyStatusSubscribers();
+        return this.failResponse(pyErr, requestId, elapsed);
+      }
+      if (this.isPythonBackedMutation(action)) {
+        await this.syncFromPythonServer(false);
+        const syncedResult = this.buildPostPythonResponse(action, payload, caller.device_name);
+        const elapsed = Math.max(1, Date.now() - startMs);
+        this.appendPacketLog({
+          direction: 'CLIENT->SERVER',
+          device: caller.device_name,
+          action,
+          status: 'OK',
+          latency_ms: elapsed,
+          payload_summary: `[SQLite Port 8080] ${syncedResult.summary}`,
+        });
+        for (const push of syncedResult.pushEvents) {
+          this.emitPushEvent(push);
+        }
+        this.notifyStatusSubscribers();
+        return this.okResponse(syncedResult.data as ProtocolRequestMap[A]['res'], requestId, elapsed);
+      }
+    }
+
+    // 5. Execute requested domain action (reads & local simulation fallback)
     const result = this.executeActionSync(action, payload, caller.device_name);
     const elapsed = Math.max(1, Date.now() - startMs);
     const direction: PacketDirection = 'CLIENT->SERVER';
@@ -715,8 +1356,15 @@ export class SimulatedServerNode {
         const p = rawPayload as ProtocolRequestMap['PING_HANDSHAKE']['req'];
         const cleanIp = p.ip.trim();
         const cfgIp = this.db.system_config.server_ip.trim();
+        const browserHost =
+          typeof window !== 'undefined' && window.location?.hostname
+            ? window.location.hostname.trim()
+            : '';
         const ipMatches =
-          cleanIp === cfgIp || cleanIp === '127.0.0.1' || cleanIp.toLowerCase() === 'localhost';
+          cleanIp === cfgIp ||
+          cleanIp === '127.0.0.1' ||
+          cleanIp.toLowerCase() === 'localhost' ||
+          (this.pythonLiveEnabled && browserHost !== '' && cleanIp === browserHost);
         if (!ipMatches || Number(p.port) !== this.db.system_config.server_port) {
           return {
             ok: false,
@@ -1226,6 +1874,469 @@ export class SimulatedServerNode {
         };
       }
     }
+  }
+
+  private isPythonBackedMutation(action: ProtocolAction): boolean {
+    return (
+      action === 'CREATE_FOOD_ITEM' ||
+      action === 'UPDATE_FOOD_ITEM' ||
+      action === 'USE_FOOD' ||
+      action === 'RESTOCK_FOOD' ||
+      action === 'ADJUST_FOOD' ||
+      action === 'MOVE_LOCATION' ||
+      action === 'CANCEL_FOOD_ITEM' ||
+      action === 'SHIFT_SIMULATED_DATE' ||
+      action === 'COOK_RECIPE' ||
+      action === 'SAVE_CATEGORY' ||
+      action === 'DELETE_CATEGORY' ||
+      action === 'SAVE_UNIT' ||
+      action === 'DELETE_UNIT' ||
+      action === 'SAVE_LOCATION' ||
+      action === 'DELETE_LOCATION' ||
+      action === 'SAVE_RECIPE' ||
+      action === 'DELETE_RECIPE' ||
+      action === 'UPDATE_SYSTEM_CONFIG'
+    );
+  }
+
+  private tagReasonWithDevice(reason: string, deviceName: string): string {
+    const cleanReason = reason.trim();
+    const cleanDevice = deviceName.trim() || 'Desktop Server';
+    if (cleanReason.startsWith('[')) return cleanReason;
+    return `[${cleanDevice}] ${cleanReason}`;
+  }
+
+  private async forwardMutationToPython<A extends ProtocolAction>(
+    action: A,
+    rawPayload: ProtocolRequestMap[A]['req'],
+    deviceName: string,
+  ): Promise<ProtocolError | null> {
+    if (action === 'CREATE_FOOD_ITEM') {
+      const p = rawPayload as ProtocolRequestMap['CREATE_FOOD_ITEM']['req'];
+      const res = await pythonApiRequest('POST', '/api/food/add', {
+        food_id: p.merge_into_food_id ?? undefined,
+        food_name: p.food_name,
+        category_id: p.category_id,
+        location_id: p.location_id,
+        unit_id: p.unit_id,
+        quantity: p.quantity,
+        expiration_date: p.expiry_date,
+        import_date: p.import_date,
+        min_threshold: p.min_threshold,
+        brand: p.brand ?? '',
+        description: p.description ?? '',
+        notes: p.note ?? '',
+      });
+      return res.ok ? null : mapPythonErrorToProtocolError(res, 'VALIDATION_ERROR', 'Không thể thêm lô thực phẩm.');
+    }
+
+    if (action === 'UPDATE_FOOD_ITEM') {
+      const p = rawPayload as ProtocolRequestMap['UPDATE_FOOD_ITEM']['req'];
+      const existing = this.db.food_items.find((i) => i.item_id === p.item_id);
+      const updRes = await pythonApiRequest('POST', '/api/food/update', {
+        item_id: p.item_id,
+        food_name: p.input.food_name,
+        brand: p.input.brand ?? '',
+        location_id: p.input.location_id,
+        unit_id: p.input.unit_id,
+        import_date: p.input.import_date,
+        expiration_date: p.input.expiry_date,
+        min_threshold: p.input.min_threshold,
+        notes: p.input.note ?? '',
+      });
+      if (!updRes.ok) {
+        return mapPythonErrorToProtocolError(updRes, 'VALIDATION_ERROR', 'Không thể cập nhật lô.');
+      }
+      if (existing && typeof p.input.quantity === 'number' && Math.abs(existing.current_quantity - p.input.quantity) > 1e-6) {
+        const actor = p.input.actor_device ?? deviceName;
+        const adjRes = await pythonApiRequest('POST', '/api/food/adjust', {
+          item_id: p.item_id,
+          new_quantity: p.input.quantity,
+          reason: this.tagReasonWithDevice('Cập nhật số lượng từ hồ sơ thực phẩm', actor),
+          actor_device: actor,
+        });
+        if (!adjRes.ok) {
+          return mapPythonErrorToProtocolError(adjRes, 'VALIDATION_ERROR', 'Không thể điều chỉnh số lượng.');
+        }
+      }
+      return null;
+    }
+
+    if (action === 'USE_FOOD') {
+      const p = rawPayload as ProtocolRequestMap['USE_FOOD']['req'];
+      const actor = p.actor_device ?? deviceName;
+      const currentLot = this.db.food_items.find((i) => i.item_id === p.item_id);
+      const unitName = currentLot
+        ? (this.db.units.find((u) => u.unit_id === currentLot.unit_id)?.unit_name ?? 'đơn vị')
+        : 'đơn vị';
+      const res = await pythonApiRequest('POST', '/api/food/use', {
+        item_id: p.item_id,
+        quantity: p.quantity_used,
+        reason: this.tagReasonWithDevice(p.reason || 'Xuất dùng thực phẩm', actor),
+        actor_device: actor,
+      });
+      return res.ok
+        ? null
+        : mapPythonErrorToProtocolError(
+            res,
+            res.status === 400 ? 'ERR_INSUFFICIENT_STOCK' : 'DB_ERROR',
+            'Không thể xuất dùng thực phẩm.',
+            res.status === 409
+              ? {
+                  sql_state: '45000',
+                  latest_quantity: currentLot?.current_quantity ?? 0,
+                  unit_name: unitName,
+                }
+              : undefined,
+          );
+    }
+
+    if (action === 'RESTOCK_FOOD') {
+      const p = rawPayload as ProtocolRequestMap['RESTOCK_FOOD']['req'];
+      const actor = p.actor_device ?? deviceName;
+      const existing = this.db.food_items.find((i) => i.item_id === p.item_id);
+      const nextQty = Number(((existing?.current_quantity ?? 0) + Number(p.quantity_added)).toFixed(3));
+      const res = await pythonApiRequest('POST', '/api/food/adjust', {
+        item_id: p.item_id,
+        new_quantity: nextQty,
+        reason: this.tagReasonWithDevice(p.reason || `Nhập thêm +${p.quantity_added}`, actor),
+        actor_device: actor,
+      });
+      return res.ok ? null : mapPythonErrorToProtocolError(res, 'VALIDATION_ERROR', 'Không thể nhập thêm kho.');
+    }
+
+    if (action === 'ADJUST_FOOD') {
+      const p = rawPayload as ProtocolRequestMap['ADJUST_FOOD']['req'];
+      const actor = p.actor_device ?? deviceName;
+      const res = await pythonApiRequest('POST', '/api/food/adjust', {
+        item_id: p.item_id,
+        new_quantity: p.new_quantity,
+        reason: this.tagReasonWithDevice(p.reason || 'Kiểm kê lại tồn kho', actor),
+        actor_device: actor,
+      });
+      return res.ok ? null : mapPythonErrorToProtocolError(res, 'VALIDATION_ERROR', 'Không thể kiểm kê tồn kho.');
+    }
+
+    if (action === 'MOVE_LOCATION') {
+      const p = rawPayload as ProtocolRequestMap['MOVE_LOCATION']['req'];
+      const res = await pythonApiRequest('POST', '/api/food/update', {
+        item_id: p.item_id,
+        location_id: p.new_location_id,
+      });
+      return res.ok ? null : mapPythonErrorToProtocolError(res, 'VALIDATION_ERROR', 'Không thể đổi vị trí bảo quản.');
+    }
+
+    if (action === 'CANCEL_FOOD_ITEM') {
+      const p = rawPayload as ProtocolRequestMap['CANCEL_FOOD_ITEM']['req'];
+      const actor = p.actor_device ?? deviceName;
+      const res = await pythonApiRequest('POST', '/api/food/delete', {
+        item_id: p.item_id,
+        reason: this.tagReasonWithDevice(p.reason || 'Thanh lý / Vứt hủy thực phẩm', actor),
+      });
+      return res.ok ? null : mapPythonErrorToProtocolError(res, 'VALIDATION_ERROR', 'Không thể hủy lô thực phẩm.');
+    }
+
+    if (action === 'SHIFT_SIMULATED_DATE') {
+      const p = rawPayload as ProtocolRequestMap['SHIFT_SIMULATED_DATE']['req'];
+      const effectiveNow = resolveEffectiveDate(this.db.system_config);
+      let targetDate = effectiveNow;
+      if (p.reset_to_default) {
+        targetDate = '2026-11-15';
+      } else if (p.target_date === null) {
+        targetDate = getTodayInTimezone(this.db.system_config.timezone);
+      } else if (typeof p.target_date === 'string' && p.target_date.trim()) {
+        targetDate = p.target_date.trim();
+      } else if (typeof p.delta_days === 'number') {
+        targetDate = shiftIsoDate(effectiveNow, p.delta_days);
+      }
+      const res = await pythonApiRequest('POST', '/api/simulation/date', {
+        simulation_date: targetDate,
+      });
+      return res.ok ? null : { code: 'VALIDATION_ERROR', message: res.error || 'Không thể đổi ngày hệ thống.' };
+    }
+
+    if (action === 'UPDATE_SYSTEM_CONFIG') {
+      const p = rawPayload as Partial<SystemConfig>;
+      const tz = p.timezone ?? this.db.system_config.timezone;
+      const resolvedSimDate =
+        p.use_simulated_date === false ? getTodayInTimezone(tz) : p.simulated_date;
+      const res = await pythonApiRequest('POST', '/api/system/config', {
+        simulation_date: resolvedSimDate,
+        warning_days_threshold: p.warning_days_threshold,
+        fefo_high_days: p.fefo_high_days,
+        fefo_medium_days: p.fefo_medium_days,
+        min_quantity_default: p.min_quantity_default,
+        timezone: p.timezone,
+        pairing_pin: p.pairing_pin,
+      });
+      if (!res.ok) {
+        return { code: 'VALIDATION_ERROR', message: res.error || 'Không thể lưu cấu hình hệ thống.' };
+      }
+      return null;
+    }
+
+    if (action === 'SAVE_CATEGORY') {
+      const p = rawPayload as ProtocolRequestMap['SAVE_CATEGORY']['req'];
+      const res = await pythonApiRequest('POST', '/api/catalogs/category/save', {
+        category_id: p.category_id,
+        category_name: p.category_name,
+        description: p.description,
+      });
+      return res.ok ? null : { code: 'VALIDATION_ERROR', message: res.error || 'Không thể lưu loại thực phẩm.' };
+    }
+
+    if (action === 'DELETE_CATEGORY') {
+      const p = rawPayload as ProtocolRequestMap['DELETE_CATEGORY']['req'];
+      const res = await pythonApiRequest('POST', '/api/catalogs/category/delete', {
+        category_id: p.category_id,
+      });
+      return res.ok ? null : { code: 'CONSTRAINT_IN_USE', message: res.error || 'Không thể xóa loại thực phẩm.' };
+    }
+
+    if (action === 'SAVE_UNIT') {
+      const p = rawPayload as ProtocolRequestMap['SAVE_UNIT']['req'];
+      const res = await pythonApiRequest('POST', '/api/catalogs/unit/save', {
+        unit_id: p.unit_id,
+        unit_name: p.unit_name,
+        description: p.description,
+      });
+      return res.ok ? null : { code: 'VALIDATION_ERROR', message: res.error || 'Không thể lưu đơn vị tính.' };
+    }
+
+    if (action === 'DELETE_UNIT') {
+      const p = rawPayload as ProtocolRequestMap['DELETE_UNIT']['req'];
+      const res = await pythonApiRequest('POST', '/api/catalogs/unit/delete', {
+        unit_id: p.unit_id,
+      });
+      return res.ok ? null : { code: 'CONSTRAINT_IN_USE', message: res.error || 'Không thể xóa đơn vị tính.' };
+    }
+
+    if (action === 'SAVE_LOCATION') {
+      const p = rawPayload as ProtocolRequestMap['SAVE_LOCATION']['req'];
+      const res = await pythonApiRequest('POST', '/api/catalogs/location/save', {
+        location_id: p.location_id,
+        area_type: p.area_type,
+        location_name: p.location_name,
+        description: p.description,
+      });
+      return res.ok ? null : { code: 'VALIDATION_ERROR', message: res.error || 'Không thể lưu vị trí bảo quản.' };
+    }
+
+    if (action === 'DELETE_LOCATION') {
+      const p = rawPayload as ProtocolRequestMap['DELETE_LOCATION']['req'];
+      const res = await pythonApiRequest('POST', '/api/catalogs/location/delete', {
+        location_id: p.location_id,
+      });
+      return res.ok ? null : { code: 'CONSTRAINT_IN_USE', message: res.error || 'Không thể xóa vị trí bảo quản.' };
+    }
+
+    if (action === 'SAVE_RECIPE') {
+      const p = rawPayload as ProtocolRequestMap['SAVE_RECIPE']['req'];
+      const ingredients = (p.ingredients ?? []).map((i) => i.ingredient_name).filter(Boolean);
+      const guide = (p.steps ?? []).filter(Boolean).join('. ');
+      const res = await pythonApiRequest('POST', '/api/recipes/save', {
+        recipe_id: p.recipe_id,
+        recipe_name: p.recipe_name,
+        required_ingredients: ingredients,
+        cooking_guide: guide,
+      });
+      return res.ok ? null : { code: 'VALIDATION_ERROR', message: res.error || 'Không thể lưu công thức món ăn.' };
+    }
+
+    if (action === 'DELETE_RECIPE') {
+      const p = rawPayload as ProtocolRequestMap['DELETE_RECIPE']['req'];
+      const res = await pythonApiRequest('POST', '/api/recipes/delete', {
+        recipe_id: p.recipe_id,
+      });
+      return res.ok ? null : { code: 'VALIDATION_ERROR', message: res.error || 'Không thể xóa công thức.' };
+    }
+
+    if (action === 'COOK_RECIPE') {
+      const p = rawPayload as ProtocolRequestMap['COOK_RECIPE']['req'];
+      const simCopy = structuredClone(this.db);
+      const preview = cookRecipe(simCopy, { ...p, actor_device: p.actor_device ?? deviceName });
+      if (!preview.ok) return preview.error;
+      const actor = p.actor_device ?? deviceName;
+      let deducted = 0;
+      for (const updated of preview.data.updated_items) {
+        const before = this.db.food_items.find((i) => i.item_id === updated.item_id);
+        const usedQty = before ? Number((before.current_quantity - updated.current_quantity).toFixed(3)) : 0;
+        if (usedQty <= 0) continue;
+        const res = await pythonApiRequest('POST', '/api/food/use', {
+          item_id: updated.item_id,
+          quantity: usedQty,
+          reason: this.tagReasonWithDevice(`Nấu món: ${preview.data.recipe_name}`, actor),
+          actor_device: actor,
+        });
+        if (!res.ok) {
+          return mapPythonErrorToProtocolError(res, 'ERR_INSUFFICIENT_STOCK', 'Không đủ nguyên liệu để nấu món.');
+        }
+        deducted += 1;
+      }
+      this.lastCookRecipeSummary = {
+        deducted_count: deducted,
+        skipped_missing: preview.data.skipped_missing,
+      };
+      return null;
+    }
+
+    return null;
+  }
+
+  private buildPostPythonResponse<A extends ProtocolAction>(
+    action: A,
+    rawPayload: ProtocolRequestMap[A]['req'],
+    deviceName: string,
+  ): { data: unknown; summary: string; pushEvents: ServerPushEvent[] } {
+    const now = this.nowFormatted();
+    const alerts = calculateAlertsSummary(this.db);
+    const push = (type: ServerPushEvent['type'], summary: string): ServerPushEvent => ({
+      type,
+      timestamp: now,
+      source_device: deviceName,
+      summary,
+    });
+    const latestTx = this.db.inventory_transactions[0] ?? {
+      transaction_id: 0,
+      item_id: 0,
+      action_type: 'Điều chỉnh' as const,
+      change_quantity: 0,
+      remaining_quantity: 0,
+      reason: 'Đã ghi SQLite',
+      transaction_date: now,
+      actor_device: deviceName,
+    };
+
+    if (action === 'SHIFT_SIMULATED_DATE' || action === 'UPDATE_SYSTEM_CONFIG') {
+      const effDate = resolveEffectiveDate(this.db.system_config);
+      return {
+        data: { ...this.db.system_config },
+        summary:
+          action === 'SHIFT_SIMULATED_DATE'
+            ? `Đổi ngày giả lập SQLite → ${effDate}`
+            : `Lưu cấu hình hệ thống SQLite (ngưỡng ${this.db.system_config.warning_days_threshold}d)`,
+        pushEvents: [
+          push(
+            action === 'SHIFT_SIMULATED_DATE' ? 'SIMULATION_DATE_CHANGED' : 'SETTINGS_UPDATED',
+            action === 'SHIFT_SIMULATED_DATE'
+              ? `Ngày hệ thống chuyển sang ${effDate}`
+              : 'Đã lưu cấu hình hệ thống vào SQLite',
+          ),
+          push('ALERTS_UPDATED', `Tính lại FEFO & Cảnh báo theo mốc ${effDate}`),
+        ],
+      };
+    }
+
+    if (action === 'SAVE_CATEGORY') {
+      const p = rawPayload as ProtocolRequestMap['SAVE_CATEGORY']['req'];
+      const found =
+        this.db.categories.find(
+          (c) => (p.category_id && c.category_id === p.category_id) || c.category_name === p.category_name,
+        ) ?? this.db.categories[this.db.categories.length - 1];
+      return {
+        data: found,
+        summary: `Lưu loại thực phẩm SQLite: ${p.category_name}`,
+        pushEvents: [push('CATALOGS_UPDATED', `Cập nhật loại "${p.category_name}"`)],
+      };
+    }
+
+    if (action === 'DELETE_CATEGORY' || action === 'DELETE_UNIT' || action === 'DELETE_LOCATION' || action === 'DELETE_RECIPE') {
+      return {
+        data: { deleted: true },
+        summary: `Đã xóa danh mục trên SQLite (${action})`,
+        pushEvents: [push('CATALOGS_UPDATED', 'Đã cập nhật danh mục trên SQLite')],
+      };
+    }
+
+    if (action === 'SAVE_UNIT') {
+      const p = rawPayload as ProtocolRequestMap['SAVE_UNIT']['req'];
+      const found =
+        this.db.units.find((u) => (p.unit_id && u.unit_id === p.unit_id) || u.unit_name === p.unit_name) ??
+        this.db.units[this.db.units.length - 1];
+      return {
+        data: found,
+        summary: `Lưu đơn vị tính SQLite: ${p.unit_name}`,
+        pushEvents: [push('CATALOGS_UPDATED', `Cập nhật đơn vị "${p.unit_name}"`)],
+      };
+    }
+
+    if (action === 'SAVE_LOCATION') {
+      const p = rawPayload as ProtocolRequestMap['SAVE_LOCATION']['req'];
+      const found =
+        this.db.storage_locations.find(
+          (l) => (p.location_id && l.location_id === p.location_id) || l.location_name === p.location_name,
+        ) ?? this.db.storage_locations[this.db.storage_locations.length - 1];
+      return {
+        data: found,
+        summary: `Lưu vị trí bảo quản SQLite: ${p.location_name}`,
+        pushEvents: [push('CATALOGS_UPDATED', `Cập nhật vị trí "${p.location_name}"`)],
+      };
+    }
+
+    if (action === 'SAVE_RECIPE') {
+      const p = rawPayload as ProtocolRequestMap['SAVE_RECIPE']['req'];
+      const found =
+        this.db.recipes.find(
+          (r) => (p.recipe_id && r.recipe_id === p.recipe_id) || r.recipe_name === p.recipe_name,
+        ) ?? this.db.recipes[this.db.recipes.length - 1];
+      return {
+        data: found,
+        summary: `Lưu công thức SQLite: ${p.recipe_name}`,
+        pushEvents: [push('CATALOGS_UPDATED', `Cập nhật công thức "${p.recipe_name}"`)],
+      };
+    }
+
+    if (action === 'CREATE_FOOD_ITEM') {
+      const newestItem = [...this.db.food_items].sort((a, b) => b.item_id - a.item_id)[0];
+      const detail = newestItem ? getItemDetail(this.db, newestItem.item_id) : null;
+      const food = this.db.foods.find((f) => f.food_id === newestItem?.food_id) ?? this.db.foods[0];
+      return {
+        data: {
+          food,
+          item: detail && detail.ok ? detail.data.item : searchFoodItems(this.db, {}).items[0],
+          transaction: latestTx,
+          merged_into_existing_food: false,
+        },
+        summary: `Nhập mới vào SQLite: ${food?.food_name ?? 'Thực phẩm'}`,
+        pushEvents: [push('INVENTORY_CHANGED', 'Đã thêm lô thực phẩm mới vào SQLite')],
+      };
+    }
+
+    if (action === 'COOK_RECIPE') {
+      const p = rawPayload as ProtocolRequestMap['COOK_RECIPE']['req'];
+      const recipe = this.db.recipes.find((r) => r.recipe_id === p.recipe_id);
+      const summary = this.lastCookRecipeSummary ?? { deducted_count: 1, skipped_missing: 0 };
+      this.lastCookRecipeSummary = null;
+      return {
+        data: {
+          recipe_name: recipe?.recipe_name ?? `Món #${p.recipe_id}`,
+          updated_items: [],
+          deducted_count: summary.deducted_count,
+          skipped_missing: summary.skipped_missing,
+        },
+        summary: `Đã trừ kho ${summary.deducted_count} nguyên liệu nấu món ${recipe?.recipe_name ?? ''}`,
+        pushEvents: [push('INVENTORY_CHANGED', 'Đã trừ kho nguyên liệu nấu ăn')],
+      };
+    }
+
+    const itemId =
+      typeof rawPayload === 'object' && rawPayload !== null && 'item_id' in rawPayload
+        ? Number((rawPayload as { item_id: unknown }).item_id)
+        : 0;
+    const detail = itemId ? getItemDetail(this.db, itemId) : null;
+    const itemView = detail && detail.ok ? detail.data.item : searchFoodItems(this.db, {}).items[0];
+    return {
+      data: {
+        item: itemView,
+        transaction: latestTx,
+        alerts_summary: alerts,
+      },
+      summary: `Cập nhật SQLite thành công (${action})`,
+      pushEvents: [
+        push('INVENTORY_CHANGED', `Đã đồng bộ ${action} trên SQLite`),
+        push('ALERTS_UPDATED', 'Cập nhật lại FEFO & Cảnh báo'),
+      ],
+    };
   }
 }
 

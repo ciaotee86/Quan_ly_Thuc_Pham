@@ -1,6 +1,7 @@
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import type { AuditLogFilter, FoodSearchFilter } from '@food-mgmt/shared-sim';
+import { detectAppRoleMode } from './domain/app-role-mode';
 import { useDesktopServer } from './state/useDesktopServer';
 import { WindowShell } from './components/WindowShell';
 import { FoodDetailDrawer } from './components/FoodDetailDrawer';
@@ -39,8 +40,17 @@ const EMPTY_AUDIT_FILTER: AuditLogFilter = {
 };
 
 export function App() {
+  const roleMode = useMemo(() => detectAppRoleMode(), []);
   const ctrl = useDesktopServer();
   const allLots = ctrl.allLots;
+
+  useEffect(() => {
+    if (roleMode === 'web-client') {
+      document.title = 'Kho Bếp Gia Đình — Web Client (PC)';
+    } else if (roleMode === 'server-console') {
+      document.title = 'Quản lý Thực phẩm Gia đình — Server Console (:8080)';
+    }
+  }, [roleMode]);
 
   // Global Desktop Keyboard Shortcuts (34-desktop-app-design)
   useEffect(() => {
@@ -94,9 +104,31 @@ export function App() {
         return;
       }
 
+      const keyLower = event.key.toLowerCase();
+
+      // Browser-safe shortcuts: Alt+N (Add Food), Alt+R (Refresh) — never blocked by Chrome/Edge!
+      if (event.altKey && !event.ctrlKey && !event.metaKey) {
+        if (keyLower === 'n') {
+          event.preventDefault();
+          ctrl.setFoodFormModal({ open: true, mode: 'create' });
+          return;
+        }
+        if (keyLower === 'r') {
+          event.preventDefault();
+          void ctrl.refreshAllViews(true);
+          return;
+        }
+      }
+
+      // Single-key 'n' when not typing in an input also opens Add Food cleanly
+      if (!isEditingText && !event.ctrlKey && !event.metaKey && !event.altKey && keyLower === 'n') {
+        event.preventDefault();
+        ctrl.setFoodFormModal({ open: true, mode: 'create' });
+        return;
+      }
+
       if (!(event.ctrlKey || event.metaKey)) return;
 
-      const keyLower = event.key.toLowerCase();
       if (keyLower === 'n') {
         event.preventDefault();
         ctrl.setFoodFormModal({ open: true, mode: 'create' });
@@ -154,6 +186,7 @@ export function App() {
   return (
     <>
       <WindowShell
+        roleMode={roleMode}
         status={ctrl.status}
         activeScreen={ctrl.activeScreen}
         sidebarCollapsed={ctrl.sidebarCollapsed}
@@ -168,9 +201,16 @@ export function App() {
             reset_to_default: reset,
           });
         }}
+        onQuickAddFood={() => ctrl.setFoodFormModal({ open: true, mode: 'create' })}
+        onQuickRefresh={() => {
+          void ctrl.refreshAllViews(true);
+        }}
         onMinimizeToTray={ctrl.minimizeToTray}
         onToggleTrayPopover={() => ctrl.setTrayPopoverOpen((prev) => !prev)}
         onRecoverDb={ctrl.toggleDbHealthy}
+        onReconnectClient={() => {
+          void ctrl.reconnectClient();
+        }}
         drawer={
           <FoodDetailDrawer
             open={ctrl.drawerItemId !== null}
@@ -223,6 +263,7 @@ export function App() {
       >
         {ctrl.activeScreen === 'DSK-01' ? (
           <DashboardServerScreen
+            roleMode={roleMode}
             status={ctrl.status}
             stats={ctrl.stats}
             statsQuery={ctrl.statsQuery}
@@ -389,6 +430,7 @@ export function App() {
             onToggleServerRunning={ctrl.toggleServerRunning}
             onToggleDbHealthy={ctrl.toggleDbHealthy}
             onSetFaultMode={ctrl.setFaultMode}
+            onCreateSnapshot={ctrl.createDatabaseSnapshot}
             onResetDemoData={ctrl.resetDemoDatabase}
             onNotify={(kind, title, detail) => ctrl.pushToast(kind, title, detail)}
           />

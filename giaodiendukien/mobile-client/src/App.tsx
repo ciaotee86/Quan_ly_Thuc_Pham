@@ -117,7 +117,11 @@ export function App() {
       onDismissToast={client.dismissToast}
       onBack={client.navigateBack}
       onSync={() => {
-        void client.refreshAllData({ silent: false, source: 'manual' });
+        if (client.isOfflineReadOnly && !client.snapshot.simulated_network_offline) {
+          void client.retryConnection();
+        } else {
+          void client.refreshAllData({ silent: false, source: 'manual' });
+        }
       }}
       onRetryConnection={() => {
         void client.retryConnection();
@@ -451,7 +455,11 @@ export function App() {
           }}
           onOpenItemDetail={client.openItemDetail}
           onSyncNow={() => {
-            void client.refreshAllData({ silent: false, source: 'manual' });
+            if (client.isOfflineReadOnly && !client.snapshot.simulated_network_offline) {
+              void client.retryConnection();
+            } else {
+              void client.refreshAllData({ silent: false, source: 'manual' });
+            }
           }}
           onOpenConnectScreen={client.openConnectScreen}
           onDisconnect={client.disconnectFromServer}

@@ -105,6 +105,7 @@ class IsolatedDbTestCase(unittest.TestCase):
                 self._repo_db_stat_before,
                 "Repository database/food_management.db must remain untouched by tests",
             )
+        self.db_manager.close()
         self.temp_dir.cleanup()
 
 
@@ -673,6 +674,138 @@ class TestTcpServerDispatch(IsolatedDbTestCase):
         lower_resp = raw_response.lower()
         for leak in ("sqlite", "select ", "insert ", "traceback", "food_management.db"):
             self.assertNotIn(leak, lower_resp)
+
+    def test_snapshot_quick_reset_and_food_name_add_update(self) -> None:
+        from server import tcp_server
+
+        # 1. Add by custom food_name (without food_id)
+        status, added = tcp_server._dispatch(
+            "POST",
+            "/api/food/add",
+            {},
+            {
+                "food_name": "Ức gà phi lê tươi",
+                "category_id": 1,
+                "location_id": 1,
+                "unit_id": 1,
+                "quantity": 1.5,
+                "expiration_date": "2026-11-25",
+                "min_threshold": 0.5,
+                "notes": "Test add by name",
+            },
+        )
+        self.assertEqual(status, 201)
+        self.assertTrue(added["ok"])
+        new_item_id = added["item_id"]
+
+        # 2. Update metadata of the created lot
+        status, updated = tcp_server._dispatch(
+            "POST",
+            "/api/food/update",
+            {},
+            {
+                "item_id": new_item_id,
+                "expiration_date": "2026-11-28",
+                "notes": "Updated notes",
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(updated["ok"])
+        self.assertEqual(updated["expiration_date"], "2026-11-28")
+
+        # 3. Take snapshot and verify quick reset restores clean seed state
+        status, snap = tcp_server._dispatch("POST", "/api/system/snapshot", {}, {})
+        self.assertEqual(status, 200)
+        self.assertTrue(snap["ok"])
+
+        status, reset = tcp_server._dispatch("POST", "/api/system/reset", {}, {"force_from_seed": True})
+        self.assertEqual(status, 200)
+        self.assertTrue(reset["ok"])
+
+        status, inv = tcp_server._dispatch("GET", "/api/inventory", {}, {})
+        self.assertEqual(status, 200)
+        self.assertFalse(any(it["food_name"] == "Ức gà phi lê tươi" for it in inv))
+
+    def test_static_web_serving_and_path_traversal_guard(self) -> None:
+        from server import tcp_server
+
+        status, body, content_type = tcp_server._serve_static("/")
+        self.assertEqual(status, 200)
+        self.assertIn("text/html", content_type)
+        self.assertIn(b"id=\"root\"", body)
+
+        # Mobile React UI served cleanly under /mobile -> client/mobile/index.html
+        status, mob_body, mob_type = tcp_server._serve_static("/mobile")
+        self.assertEqual(status, 200)
+        self.assertIn("text/html", mob_type)
+        self.assertIn(b"id=\"root\"", mob_body)
+        self.assertIn(b"/mobile/assets/", mob_body)
+
+        status, man_body, man_type = tcp_server._serve_static("/manifest.webmanifest")
+        self.assertEqual(status, 200)
+        self.assertIn("manifest+json", man_type)
+        self.assertIn(b"/mobile", man_body)
+
+        # /api/status includes LAN URLs and live connected_clients list
+        status, st_body = tcp_server._dispatch("GET", "/api/status", {}, {})
+        self.assertEqual(status, 200)
+        self.assertIn("lan_ip", st_body)
+        self.assertIn("mobile_url", st_body)
+        self.assertIn("connected_clients", st_body)
+        self.assertIsInstance(st_body["connected_clients"], list)
+
+        # Path traversal must be rejected
+        status, _, _ = tcp_server._serve_static("/../server/database.py")
+        self.assertEqual(status, 404)
+
+    def test_catalog_recipe_and_system_config_sqlite_crud(self) -> None:
+        from server import tcp_server
+
+        # Category save & delete in SQLite
+        st, cat = tcp_server._dispatch(
+            "POST",
+            "/api/catalogs/category/save",
+            {},
+            {"category_name": "Đồ uống thử nghiệm", "description": "Test SQLite"},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(cat["ok"])
+        st, deleted = tcp_server._dispatch(
+            "POST", "/api/catalogs/category/delete", {}, {"category_id": cat["category_id"]}
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(deleted["ok"])
+
+        # Recipe save & delete in SQLite
+        st, rec = tcp_server._dispatch(
+            "POST",
+            "/api/recipes/save",
+            {},
+            {
+                "recipe_name": "Trứng chiên hành lá test",
+                "required_ingredients": ["Trứng gà", "Hành lá"],
+                "cooking_guide": "Đánh trứng với hành rồi chiên vàng.",
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(rec["ok"])
+        st, del_rec = tcp_server._dispatch(
+            "POST", "/api/recipes/delete", {}, {"recipe_id": rec["recipe_id"]}
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(del_rec["ok"])
+
+        # System config persistence in SQLite
+        st, cfg = tcp_server._dispatch(
+            "POST",
+            "/api/system/config",
+            {},
+            {"warning_days_threshold": 5, "fefo_high_days": 3, "pairing_pin": "9988"},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(cfg["warning_days_threshold"], 5)
+        self.assertEqual(cfg["fefo_high_days"], 3)
+        self.assertEqual(cfg["pairing_pin"], "9988")
 
 
 if __name__ == "__main__":

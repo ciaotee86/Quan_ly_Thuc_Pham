@@ -1,0 +1,10 @@
+{
+  "name": "Quản Lý Thực Phẩm Gia Đình FEFO",
+  "short_name": "Tủ Lạnh FEFO",
+  "description": "Mobile Client kết nối TCP Socket Server (Port 8080) & SQLite 3NF",
+  "start_url": "/mobile",
+  "display": "standalone",
+  "background_color": "#f4f7f5",
+  "theme_color": "#0f766e",
+  "lang": "vi"
+}

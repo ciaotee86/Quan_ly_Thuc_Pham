@@ -3,6 +3,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Database,
+  HardDriveDownload,
   RotateCcw,
   Save,
   Server,
@@ -28,6 +29,7 @@ interface SettingsScreenProps {
   onToggleServerRunning: () => void;
   onToggleDbHealthy: () => void;
   onSetFaultMode: (mode: FaultInjectionMode) => void;
+  onCreateSnapshot?: () => Promise<{ ok: boolean; backup_path?: string; error?: string }>;
   onResetDemoData: () => Promise<void>;
   onNotify: (kind: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
@@ -42,13 +44,17 @@ export function SettingsScreen({
   onToggleServerRunning,
   onToggleDbHealthy,
   onSetFaultMode,
+  onCreateSnapshot,
   onResetDemoData,
   onNotify,
 }: SettingsScreenProps) {
+  const isLivePort8080 =
+    typeof window !== 'undefined' && window.location?.port === '8080';
   const [draft, setDraft] = useState<SystemConfig>(status.system_config);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<string, string>>>({});
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [snapshotting, setSnapshotting] = useState(false);
   const [confirmResetDemo, setConfirmResetDemo] = useState(false);
 
   useEffect(() => {
@@ -192,7 +198,7 @@ export function SettingsScreen({
 
             <section className="hairline-card panel-card">
               <h2 className="t-card-title">Ngưỡng Cảnh báo & Phân mức FEFO</h2>
-              <p className="t-meta">Cấu hình đồng bộ với bảng system_settings trong MySQL.</p>
+              <p className="t-meta">Cấu hình đồng bộ trực tiếp với bảng <code>system_settings</code> trong SQLite 3NF.</p>
 
               <div className="form-row-2">
                 <div className="form-field">
@@ -358,13 +364,19 @@ export function SettingsScreen({
             </section>
 
             <section className="hairline-card panel-card">
-              <h2 className="t-card-title">Trạng thái CSDL & Công cụ Kiểm thử Prototype</h2>
-              <p className="t-meta">Điều khiển trạng thái dịch vụ và đặt lại dữ liệu hạt giống SQL.</p>
+              <h2 className="t-card-title">Trạng thái CSDL SQLite & Sao lưu (Snapshot / Quick Reset)</h2>
+              <p className="t-meta">
+                Quản lý tệp CSDL SQLite 3NF (WAL Mode), tạo bản sao lưu nóng Online Backup API và khôi phục nhanh 1 chạm.
+              </p>
 
               <dl className="drawer-kv-grid">
                 <div>
                   <dt>CSDL mục tiêu</dt>
-                  <dd className="mono-num">food_management (Sim)</dd>
+                  <dd className="mono-num">
+                    {status.server_version.includes('python-sqlite')
+                      ? 'database/food_management.db (SQLite 3NF · WAL)'
+                      : 'food_management.db (SQLite 3NF)'}
+                  </dd>
                 </div>
                 <div>
                   <dt>Trạng thái Listener</dt>
@@ -387,56 +399,47 @@ export function SettingsScreen({
                   </dd>
                 </div>
                 <div>
-                  <dt>Tiêm lỗi hiện tại</dt>
-                  <dd className="mono-num">{status.runtime.force_next_error}</dd>
+                  <dt>Sao lưu nóng</dt>
+                  <dd className="mono-num">SQLite Online Backup</dd>
                 </div>
               </dl>
 
-              <div className="settings-tools-row">
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={onToggleServerRunning}
-                >
-                  {status.runtime.server_running ? 'Tạm dừng Listener' : 'Bật Listener'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={onToggleDbHealthy}
-                >
-                  <Database size={13} />
-                  <span>{status.runtime.db_healthy ? 'Giả lập mất DB' : 'Khôi phục DB'}</span>
-                </button>
-                <select
-                  aria-label="Chọn chế độ tiêm lỗi"
-                  value={status.runtime.force_next_error}
-                  onChange={(e) => onSetFaultMode(e.target.value as FaultInjectionMode)}
-                >
-                  <option value="NONE">Fault: NONE</option>
-                  <option value="TIMEOUT">Fault: TIMEOUT</option>
-                  <option value="NETWORK_DROP">Fault: NETWORK_DROP</option>
-                  <option value="DB_ERROR">Fault: DB_ERROR</option>
-                  <option value="CONFLICT_STALE_STOCK">Fault: CONFLICT_STALE_STOCK</option>
-                </select>
-              </div>
+              <div className="reset-demo-box" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  {onCreateSnapshot ? (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={snapshotting}
+                      onClick={() => {
+                        setSnapshotting(true);
+                        void onCreateSnapshot().finally(() => setSnapshotting(false));
+                      }}
+                      data-testid="dsk-settings-snapshot-btn"
+                    >
+                      <HardDriveDownload size={13} />
+                      <span>{snapshotting ? 'Đang sao lưu…' : 'Tạo Snapshot (seed_backup.db)'}</span>
+                    </button>
+                  ) : null}
 
-              <div className="reset-demo-box">
-                {!confirmResetDemo ? (
-                  <button
-                    type="button"
-                    className="btn btn-danger btn-sm"
-                    onClick={() => setConfirmResetDemo(true)}
-                    data-testid="dsk-settings-reset-demo-btn"
-                  >
-                    <RotateCcw size={13} />
-                    <span>Khôi phục dữ liệu mẫu (Reset Demo Data)</span>
-                  </button>
-                ) : (
+                  {!confirmResetDemo ? (
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      onClick={() => setConfirmResetDemo(true)}
+                      data-testid="dsk-settings-reset-demo-btn"
+                    >
+                      <RotateCcw size={13} />
+                      <span>Phục hồi 1 chạm (Quick Reset dữ liệu mẫu)</span>
+                    </button>
+                  ) : null}
+                </div>
+
+                {confirmResetDemo ? (
                   <div className="inline-alert inline-alert-warn">
                     <AlertTriangle size={15} />
                     <div className="duplicate-choice-body">
-                      <span>Xóa toàn bộ chỉnh sửa hiện tại và nạp lại 16 lô mẫu SQL ban đầu?</span>
+                      <span>Phục hồi CSDL SQLite về trạng thái dữ liệu mẫu ban đầu (Quick Reset)?</span>
                       <div className="duplicate-actions">
                         <button
                           type="button"
@@ -458,8 +461,45 @@ export function SettingsScreen({
                       </div>
                     </div>
                   </div>
-                )}
+                ) : null}
               </div>
+
+              <details open={!isLivePort8080} style={{ marginTop: 12 }}>
+                <summary
+                  className="t-meta"
+                  style={{ cursor: 'pointer', fontWeight: 600, userSelect: 'none' }}
+                >
+                  Công cụ kiểm thử chịu lỗi (Demo mất kết nối / tiêm lỗi mạng)
+                </summary>
+                <div className="settings-tools-row" style={{ marginTop: 10 }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={onToggleServerRunning}
+                  >
+                    {status.runtime.server_running ? 'Tạm dừng Listener' : 'Bật Listener'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={onToggleDbHealthy}
+                  >
+                    <Database size={13} />
+                    <span>{status.runtime.db_healthy ? 'Giả lập mất DB' : 'Khôi phục DB'}</span>
+                  </button>
+                  <select
+                    aria-label="Chọn chế độ tiêm lỗi"
+                    value={status.runtime.force_next_error}
+                    onChange={(e) => onSetFaultMode(e.target.value as FaultInjectionMode)}
+                  >
+                    <option value="NONE">Fault: NONE</option>
+                    <option value="TIMEOUT">Fault: TIMEOUT</option>
+                    <option value="NETWORK_DROP">Fault: NETWORK_DROP</option>
+                    <option value="DB_ERROR">Fault: DB_ERROR</option>
+                    <option value="CONFLICT_STALE_STOCK">Fault: CONFLICT_STALE_STOCK</option>
+                  </select>
+                </div>
+              </details>
             </section>
           </div>
         )}

@@ -620,16 +620,20 @@ class FoodInventoryModel:
 
     def add_food_item(
         self,
-        food_id: int,
-        location_id: int,
-        unit_id: int,
-        quantity: float,
-        expiration_date: str,
+        food_id: Optional[int] = None,
+        location_id: int = 1,
+        unit_id: int = 1,
+        quantity: float = 1.0,
+        expiration_date: str = "",
         import_date: Optional[str] = None,
         min_threshold: float = 1.0,
         notes: str = "",
+        food_name: Optional[str] = None,
+        category_id: Optional[int] = None,
+        brand: str = "",
+        description: str = "",
     ) -> Dict[str, Any]:
-        """Atomically insert a new food_item lot and its IMPORT audit transaction."""
+        """Atomically insert a new food_item lot (creating a catalog food if needed) and IMPORT audit row."""
         qty = float(quantity)
         min_th = float(min_threshold)
         if qty <= 0:
@@ -651,10 +655,50 @@ class FoodInventoryModel:
         with DatabaseTransaction() as conn:
             cursor = conn.cursor()
 
-            cursor.execute("SELECT food_name FROM foods WHERE food_id = ?;", (int(food_id),))
-            food_row = cursor.fetchone()
-            if not food_row:
-                raise ValueError(f"food_id = {food_id} không tồn tại")
+            resolved_food_id: int
+            resolved_food_name: str
+            if food_id is not None and str(food_id).strip() != "":
+                cursor.execute("SELECT food_id, food_name FROM foods WHERE food_id = ?;", (int(food_id),))
+                food_row = cursor.fetchone()
+                if not food_row:
+                    raise ValueError(f"food_id = {food_id} không tồn tại")
+                resolved_food_id = int(food_row["food_id"])
+                resolved_food_name = str(food_row["food_name"])
+            else:
+                clean_name = str(food_name or "").strip()
+                if not clean_name:
+                    raise ValueError("Cần cung cấp food_id hoặc food_name để nhập thực phẩm")
+                cursor.execute(
+                    "SELECT food_id, food_name FROM foods WHERE LOWER(food_name) = LOWER(?) LIMIT 1;",
+                    (clean_name,),
+                )
+                existing_food = cursor.fetchone()
+                if existing_food:
+                    resolved_food_id = int(existing_food["food_id"])
+                    resolved_food_name = str(existing_food["food_name"])
+                else:
+                    cat_id = int(category_id) if category_id not in (None, "") else 1
+                    cursor.execute("SELECT category_id FROM categories WHERE category_id = ?;", (cat_id,))
+                    if not cursor.fetchone():
+                        raise ValueError(f"category_id = {cat_id} không tồn tại")
+                    cursor.execute("SELECT COALESCE(MAX(food_id), 0) + 1 AS next_id FROM foods;")
+                    next_num = int(cursor.fetchone()["next_id"])
+                    new_code = f"TP{next_num:03d}"
+                    while True:
+                        cursor.execute("SELECT 1 FROM foods WHERE food_code = ?;", (new_code,))
+                        if not cursor.fetchone():
+                            break
+                        next_num += 1
+                        new_code = f"TP{next_num:03d}"
+                    cursor.execute(
+                        """
+                        INSERT INTO foods (food_code, food_name, category_id, brand, description)
+                        VALUES (?, ?, ?, ?, ?);
+                        """,
+                        (new_code, clean_name, cat_id, str(brand or "").strip(), str(description or "").strip()),
+                    )
+                    resolved_food_id = int(cursor.lastrowid)
+                    resolved_food_name = clean_name
 
             cursor.execute("SELECT location_name FROM storage_locations WHERE location_id = ?;", (int(location_id),))
             if not cursor.fetchone():
@@ -671,7 +715,7 @@ class FoodInventoryModel:
                     import_date, expiration_date, status, notes
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?);
                 """,
-                (int(food_id), int(location_id), int(unit_id), qty, min_th, imp_formatted, exp_formatted, notes),
+                (resolved_food_id, int(location_id), int(unit_id), qty, min_th, imp_formatted, exp_formatted, notes),
             )
             new_item_id = int(cursor.lastrowid)
 
@@ -689,13 +733,115 @@ class FoodInventoryModel:
             "ok": True,
             "success": True,
             "item_id": new_item_id,
+            "food_id": resolved_food_id,
             "transaction_id": tx_id,
-            "food_name": food_row["food_name"],
+            "food_name": resolved_food_name,
             "quantity": qty,
             "import_date": imp_formatted,
             "expiration_date": exp_formatted,
             "status": "ACTIVE",
-            "message": f"Đã thêm mới '{food_row['food_name']}' thành công.",
+            "message": f"Đã thêm mới '{resolved_food_name}' thành công.",
+        }
+
+    def update_food_item(
+        self,
+        item_id: int,
+        location_id: Optional[int] = None,
+        unit_id: Optional[int] = None,
+        expiration_date: Optional[str] = None,
+        import_date: Optional[str] = None,
+        min_threshold: Optional[float] = None,
+        notes: Optional[str] = None,
+        food_name: Optional[str] = None,
+        brand: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Update metadata fields of an existing food lot atomically with audit trail."""
+        with DatabaseTransaction() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT fi.*, f.food_name, f.brand
+                FROM food_items fi
+                JOIN foods f ON fi.food_id = f.food_id
+                WHERE fi.item_id = ?;
+                """,
+                (int(item_id),),
+            )
+            row = cursor.fetchone()
+            if not row:
+                raise ValueError(f"Không tìm thấy lô thực phẩm có item_id = {item_id}")
+
+            new_loc = int(location_id) if location_id not in (None, "") else int(row["location_id"])
+            new_unit = int(unit_id) if unit_id not in (None, "") else int(row["unit_id"])
+            new_min = float(min_threshold) if min_threshold not in (None, "") else float(row["min_threshold"] or 0.0)
+            if new_min < 0:
+                raise ValueError("Ngưỡng tối thiểu không được âm")
+
+            new_exp = str(row["expiration_date"])
+            if expiration_date not in (None, ""):
+                try:
+                    new_exp = datetime.strptime(str(expiration_date).strip()[:10], "%Y-%m-%d").strftime("%Y-%m-%d")
+                except ValueError as exc:
+                    raise ValueError(f"Định dạng expiration_date không hợp lệ: '{expiration_date}'") from exc
+
+            new_imp = str(row["import_date"])
+            if import_date not in (None, ""):
+                try:
+                    new_imp = datetime.strptime(str(import_date).strip()[:10], "%Y-%m-%d").strftime("%Y-%m-%d")
+                except ValueError as exc:
+                    raise ValueError(f"Định dạng import_date không hợp lệ: '{import_date}'") from exc
+
+            new_notes = str(notes) if notes is not None else str(row["notes"] or "")
+
+            cursor.execute("SELECT 1 FROM storage_locations WHERE location_id = ?;", (new_loc,))
+            if not cursor.fetchone():
+                raise ValueError(f"location_id = {new_loc} không tồn tại")
+            cursor.execute("SELECT 1 FROM units WHERE unit_id = ?;", (new_unit,))
+            if not cursor.fetchone():
+                raise ValueError(f"unit_id = {new_unit} không tồn tại")
+
+            cursor.execute(
+                """
+                UPDATE food_items
+                SET location_id = ?, unit_id = ?, expiration_date = ?, import_date = ?,
+                    min_threshold = ?, notes = ?
+                WHERE item_id = ?;
+                """,
+                (new_loc, new_unit, new_exp, new_imp, new_min, new_notes, int(item_id)),
+            )
+
+            resolved_name = str(row["food_name"])
+            if (food_name is not None and str(food_name).strip()) or brand is not None:
+                upd_name = str(food_name).strip() if (food_name is not None and str(food_name).strip()) else resolved_name
+                upd_brand = str(brand).strip() if brand is not None else str(row["brand"] or "")
+                cursor.execute(
+                    "UPDATE foods SET food_name = ?, brand = ? WHERE food_id = ?;",
+                    (upd_name, upd_brand, int(row["food_id"])),
+                )
+                resolved_name = upd_name
+
+            curr_qty = float(row["current_quantity"])
+            cursor.execute(
+                """
+                INSERT INTO inventory_transactions (
+                    item_id, action_type, change_quantity, remaining_quantity, reason, transaction_time
+                ) VALUES (?, 'ADJUST', 0, ?, ?, DATETIME('now', 'localtime'));
+                """,
+                (int(item_id), curr_qty, f"Cập nhật thông tin lô ({resolved_name})"),
+            )
+
+        return {
+            "ok": True,
+            "success": True,
+            "item_id": int(item_id),
+            "food_name": resolved_name,
+            "location_id": new_loc,
+            "unit_id": new_unit,
+            "expiration_date": new_exp,
+            "import_date": new_imp,
+            "min_threshold": new_min,
+            "notes": new_notes,
+            "message": f"Đã cập nhật thông tin '{resolved_name}' thành công.",
         }
 
     def use_food(

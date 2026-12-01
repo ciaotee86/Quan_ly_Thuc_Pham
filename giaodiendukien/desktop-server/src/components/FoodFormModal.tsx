@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -103,15 +103,24 @@ export function FoodFormModal({
   const [duplicateResult, setDuplicateResult] = useState<DuplicateCheckResult | null>(null);
   const [mergeIntoFoodId, setMergeIntoFoodId] = useState<number | undefined>(undefined);
   const [submitting, setSubmitting] = useState(false);
+  const initializedSessionKeyRef = useRef<string | null>(null);
+  const modalBodyRef = useRef<HTMLDivElement | null>(null);
 
   const locationsInArea = useMemo(
     () => catalogs.storage_locations.filter((loc) => loc.area_type === areaType),
     [catalogs.storage_locations, areaType],
   );
 
-  // Initialize form cleanly whenever opened
+  // Initialize form ONCE per modal open session (never wipe user input on SSE/blur status updates!)
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initializedSessionKeyRef.current = null;
+      return;
+    }
+    const sessionKey = `${mode}:${lot?.item_id ?? 'new'}:${initialOpenAi ? 'ai' : 'std'}`;
+    if (initializedSessionKeyRef.current === sessionKey) return;
+    initializedSessionKeyRef.current = sessionKey;
+
     setFieldErrors({});
     setServerError(null);
     setDuplicateResult(null);
@@ -122,7 +131,7 @@ export function FoodFormModal({
     setUploadedFileName('');
     setUploadedPreviewUrl(null);
     setSimulateBlur(false);
-    setAiPanelOpen(initialOpenAi || mode === 'create');
+    setAiPanelOpen(Boolean(initialOpenAi));
     setSelectedPresetId(aiPresets[0]?.preset_id ?? '');
 
     if (mode === 'edit' && lot) {
@@ -262,7 +271,6 @@ export function FoodFormModal({
     merge_into_food_id: overrides?.merge_into_food_id ?? mergeIntoFoodId,
     force_create_separate_food: overrides?.force_create_separate_food,
     adjustment_reason: adjustmentReason.trim() || undefined,
-    actor_device: 'Desktop Server',
   });
 
   const handleSubmit = async (
@@ -270,11 +278,31 @@ export function FoodFormModal({
     overrides?: Partial<Pick<FoodFormInput, 'merge_into_food_id' | 'force_create_separate_food'>>,
   ) => {
     e.preventDefault();
-    setSubmitting(true);
     setFieldErrors({});
     setServerError(null);
 
     const payload = buildPayload(overrides);
+    const localErrors: Partial<Record<string, string>> = {};
+    if (!payload.merge_into_food_id && !payload.food_name) {
+      localErrors.food_name = 'Vui lòng nhập tên thực phẩm.';
+    }
+    if (!Number.isFinite(payload.quantity) || (mode === 'create' ? payload.quantity <= 0 : payload.quantity < 0)) {
+      localErrors.quantity = mode === 'create' ? 'Số lượng nhập phải lớn hơn 0.' : 'Số lượng không được âm.';
+    }
+    if (!payload.expiry_date) {
+      localErrors.expiry_date = 'Vui lòng chọn hạn sử dụng.';
+    }
+    if (Object.keys(localErrors).length > 0) {
+      setFieldErrors(localErrors);
+      setServerError({
+        code: 'VALIDATION_ERROR',
+        message: Object.values(localErrors)[0] || 'Vui lòng kiểm tra lại các trường bắt buộc.',
+      });
+      modalBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    setSubmitting(true);
     const res =
       mode === 'edit' && lot
         ? await onSubmitUpdate(lot.item_id, payload)
@@ -299,6 +327,7 @@ export function FoodFormModal({
     if (res.error.duplicate_match) {
       setDuplicateResult(res.error.duplicate_match);
     }
+    modalBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const qtyChangedInEdit =
@@ -331,7 +360,7 @@ export function FoodFormModal({
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)}>
-          <div className="modal-body modal-body-scroll">
+          <div className="modal-body modal-body-scroll" ref={modalBodyRef}>
             {/* Simulated AI Vision Assistant Strip */}
             {mode === 'create' ? (
               <section className="ai-assistant-box" aria-label="Trợ lý quét nhãn AI Vision">
@@ -797,6 +826,15 @@ export function FoodFormModal({
           </div>
 
           <div className="modal-footer modal-footer-win">
+            {serverError ? (
+              <span
+                className="field-error"
+                style={{ marginRight: 'auto', fontWeight: 600 }}
+                role="alert"
+              >
+                {serverError.message}
+              </span>
+            ) : null}
             <button
               type="submit"
               className="btn btn-primary btn-fixed-lg"

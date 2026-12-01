@@ -5,6 +5,9 @@ import {
   CheckCircle2,
   ChefHat,
   Clock,
+  Flame,
+  MapPin,
+  Sparkles,
   Users,
   Utensils,
   X,
@@ -86,6 +89,14 @@ export function RecipeDetailModal({
         (ing) => ing.matched_item_id !== null && ing.available_quantity > 0,
       )
     : [];
+
+  const urgentRescuedIngredients = selected
+    ? selected.ingredient_statuses.filter((ing) => ing.availability === 'Có sẵn - Ưu tiên cao')
+    : [];
+
+  const readinessPercent = selected && selected.ingredient_statuses.length > 0
+    ? Math.round((selected.ready_count / selected.ingredient_statuses.length) * 100)
+    : 0;
 
   const handleCookDeductAll = async () => {
     if (!selected || readyIngredients.length === 0) return;
@@ -183,8 +194,14 @@ export function RecipeDetailModal({
               {selected ? (
                 <div className="recipe-detail-pane">
                   <div className="recipe-detail-header">
-                    <h3 className="t-panel-title">{selected.recipe.recipe_name}</h3>
-                    <div className="recipe-meta-pills">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+                      <h3 className="t-panel-title">{selected.recipe.recipe_name}</h3>
+                      <span className="badge badge-info mono-num" title="Điểm khớp ưu tiên FEFO">
+                        <Sparkles size={12} />
+                        <span>Khớp {readinessPercent}% · Điểm FEFO {selected.match_score}</span>
+                      </span>
+                    </div>
+                    <div className="recipe-meta-pills" style={{ marginTop: 6 }}>
                       <span className="inline-icon-text t-meta">
                         <Clock size={13} />
                         <span>{selected.recipe.cook_time_minutes} phút</span>
@@ -193,7 +210,33 @@ export function RecipeDetailModal({
                         <Users size={13} />
                         <span>{selected.recipe.servings} khẩu phần</span>
                       </span>
+                      <span className="inline-icon-text t-meta">
+                        <BookOpen size={13} />
+                        <span>{selected.recipe.steps.length} bước nấu</span>
+                      </span>
+                      <span className="inline-icon-text t-meta">
+                        <CheckCircle2 size={13} />
+                        <span>
+                          Sẵn có {selected.ready_count}/{selected.ingredient_statuses.length} nguyên liệu
+                        </span>
+                      </span>
                     </div>
+                    {urgentRescuedIngredients.length > 0 ? (
+                      <div className="inline-alert inline-alert-warn" style={{ marginTop: 8 }}>
+                        <Flame size={15} />
+                        <span>
+                          <strong>Giải cứu FEFO ({urgentRescuedIngredients.length} nguyên liệu gấp):</strong>{' '}
+                          {urgentRescuedIngredients
+                            .map((ing) =>
+                              ing.matched_days_remaining !== null
+                                ? `${ing.ingredient_name} (${formatDaysRemainingLabel(ing.matched_days_remaining)})`
+                                : ing.ingredient_name,
+                            )
+                            .join(', ')}
+                          .
+                        </span>
+                      </div>
+                    ) : null}
                     {selected.recipe.priority_hint ? (
                       <div className="inline-alert inline-alert-info" style={{ marginTop: 8 }}>
                         <ChefHat size={15} />
@@ -232,11 +275,36 @@ export function RecipeDetailModal({
                           return (
                             <tr key={ing.ingredient_id}>
                               <td>
-                                <strong>{ing.ingredient_name}</strong>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                  <strong>{ing.ingredient_name}</strong>
+                                  <span
+                                    className="t-micro"
+                                    style={{
+                                      padding: '1px 6px',
+                                      borderRadius: 999,
+                                      background: ing.is_essential ? '#ecfdf5' : '#f1f5f9',
+                                      color: ing.is_essential ? '#0f766e' : '#64748b',
+                                      fontWeight: 600,
+                                    }}
+                                  >
+                                    {ing.is_essential ? 'Chính' : 'Gia vị'}
+                                  </span>
+                                </div>
                                 {ing.matched_days_remaining !== null ? (
                                   <div className="t-micro">
                                     HSD: <span className="mono-num">{ing.matched_expiry_date}</span> (
                                     {formatDaysRemainingLabel(ing.matched_days_remaining)})
+                                  </div>
+                                ) : null}
+                                {matchedLot ? (
+                                  <div
+                                    className="t-micro"
+                                    style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: '#0f766e' }}
+                                  >
+                                    <MapPin size={11} />
+                                    <span>
+                                      {matchedLot.location_name} ({matchedLot.area_type})
+                                    </span>
                                   </div>
                                 ) : null}
                               </td>
@@ -301,13 +369,51 @@ export function RecipeDetailModal({
                   <div className="recipe-section">
                     <h4 className="drawer-section-heading">
                       <BookOpen size={14} />
-                      <span>Hướng dẫn chế biến</span>
+                      <span>Hướng dẫn chế biến chi tiết ({selected.recipe.steps.length} bước)</span>
                     </h4>
-                    <ol className="recipe-steps-list">
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                       {selected.recipe.steps.map((step, i) => (
-                        <li key={i}>{step}</li>
+                        <div
+                          key={i}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'flex-start',
+                            gap: 10,
+                            padding: '8px 10px',
+                            borderRadius: 8,
+                            background: 'var(--bg-subtle, #f8fafc)',
+                            border: '1px solid var(--border-subtle, #e2e8f0)',
+                          }}
+                        >
+                          <span
+                            className="mono-num"
+                            style={{
+                              minWidth: 24,
+                              height: 24,
+                              borderRadius: 999,
+                              background: '#0f766e',
+                              color: '#ffffff',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              fontSize: 12,
+                              fontWeight: 700,
+                              flexShrink: 0,
+                              marginTop: 1,
+                            }}
+                          >
+                            {i + 1}
+                          </span>
+                          <span style={{ fontSize: 13, lineHeight: 1.55, color: 'var(--text-primary)' }}>
+                            {step}
+                          </span>
+                        </div>
                       ))}
-                    </ol>
+                    </div>
+                    <p className="t-micro" style={{ marginTop: 10, color: 'var(--text-secondary)' }}>
+                      💡 Mẹo FEFO: Khi bấm <strong>"Nấu món này"</strong>, hệ thống tự động trừ đúng lô sắp hết hạn nhất
+                      trong SQLite và ghi sổ Nhật ký kho (Audit Log) cho từng nguyên liệu.
+                    </p>
                   </div>
                 </div>
               ) : null}

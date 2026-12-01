@@ -128,6 +128,8 @@ export interface ServerStatusSnapshot {
   system_config: SystemConfig;
   effective_date: string;
   server_version: string;
+  wifi_ssid?: string;
+  kicked_message?: string | null;
   connected_clients: ConnectedClientSession[];
   packet_logs: PacketLogEntry[];
   alerts_summary: AlertsSummary;

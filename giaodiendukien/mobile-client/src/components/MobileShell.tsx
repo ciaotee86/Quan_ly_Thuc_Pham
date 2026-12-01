@@ -6,6 +6,7 @@ import {
   Flame,
   Package,
   Plus,
+  QrCode,
   RefreshCw,
   SlidersHorizontal,
   WifiOff,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { ClientConnectionState } from '@food-mgmt/shared-sim';
 import { formatIsoDateShort, type MobileScreenId } from '../domain/food-lot-presentation';
+import { MobileShareQrModal } from './MobileShareQrModal';
 
 interface MobileShellProps {
   currentScreen: MobileScreenId;
@@ -75,7 +77,10 @@ export function MobileShell({
   children,
 }: MobileShellProps) {
   const [internalFabMenuOpen, setInternalFabMenuOpen] = useState(false);
+  const [shareQrOpen, setShareQrOpen] = useState(false);
   const fabContainerRef = useRef<HTMLDivElement | null>(null);
+  const isLivePythonMode =
+    typeof window !== 'undefined' && window.location?.port === '8080';
 
   const fabMenuOpen =
     controlledFabMenuOpen !== undefined ? controlledFabMenuOpen : internalFabMenuOpen;
@@ -158,7 +163,9 @@ export function MobileShell({
             <div className="mob-topbar-title-wrap">
               <h1 className="mob-topbar-title">{SCREEN_TITLES[currentScreen]}</h1>
               <div className="mob-topbar-subrow">
-                <span className="mob-proto-tag">Prototype · Giả lập</span>
+                <span className="mob-proto-tag">
+                  {isLivePythonMode ? 'SQLite · Port 8080' : 'Prototype · Giả lập'}
+                </span>
                 <span className="mob-date-pill mono-num" data-testid="mob-active-date">
                   {formatIsoDateShort(effectiveDate)}
                 </span>
@@ -167,6 +174,17 @@ export function MobileShell({
           </div>
 
           <div className="mob-topbar-right">
+            <button
+              type="button"
+              className="mob-icon-btn"
+              aria-label="Hiện mã QR kết nối điện thoại cùng Wi-Fi"
+              data-testid="mob-share-qr-btn"
+              title="Mã QR chia sẻ nhanh cho điện thoại khác cùng Wi-Fi"
+              onClick={() => setShareQrOpen(true)}
+            >
+              <QrCode size={18} aria-hidden="true" />
+            </button>
+
             <button
               type="button"
               className={connClass}
@@ -391,6 +409,8 @@ export function MobileShell({
             </button>
           </nav>
         )}
+
+        <MobileShareQrModal open={shareQrOpen} onClose={() => setShareQrOpen(false)} />
       </div>
     </div>
   );

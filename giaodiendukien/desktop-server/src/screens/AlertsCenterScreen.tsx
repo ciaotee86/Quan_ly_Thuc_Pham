@@ -36,12 +36,51 @@ interface AlertsCenterScreenProps {
   onNotify: (kind: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
+type ShoppingAisleKey = 'fresh_chilled' | 'frozen' | 'pantry_dry';
+
+const FRESH_CHILLED_CATEGORIES = new Set([
+  'thịt tươi sống',
+  'thủy hải sản tươi',
+  'gia cầm & trứng',
+  'rau lá xanh',
+  'củ & quả nấu canh',
+  'nấm & rau mầm',
+  'sữa tươi & sữa chua',
+  'bơ & phô mai',
+  'thịt nguội & xúc xích',
+  'trái cây tươi nhiệt đới',
+  'thảo mộc & rau thơm',
+]);
+
+const SHOPPING_AISLE_META: Record<ShoppingAisleKey, { icon: string; label: string }> = {
+  fresh_chilled: { icon: '🥬', label: 'Quầy Đồ Tươi Sống & Bảo quản mát' },
+  frozen: { icon: '❄️', label: 'Quầy Thực phẩm Đông lạnh' },
+  pantry_dry: { icon: '🧂', label: 'Quầy Đồ Khô, Gia vị & Đóng gói' },
+};
+
+function classifyShoppingAisle(
+  categoryName: string,
+  areaType: string,
+  locationName: string,
+): ShoppingAisleKey {
+  const cat = (categoryName || '').trim().toLowerCase();
+  const loc = (locationName || '').trim().toLowerCase();
+  if (cat === 'đồ đông lạnh ăn liền' || loc.includes('ngăn đông') || areaType === 'FREEZER') {
+    return 'frozen';
+  }
+  if (FRESH_CHILLED_CATEGORIES.has(cat) || areaType === 'Trong tủ lạnh') {
+    return 'fresh_chilled';
+  }
+  return 'pantry_dry';
+}
+
 interface ShoppingGroup {
   food_id: number;
   food_code: string;
   food_name: string;
   category_name: string;
   unit_name: string;
+  aisle: ShoppingAisleKey;
   current_total: number;
   min_target: number;
   suggested_buy_total: number;
@@ -66,7 +105,7 @@ export function AlertsCenterScreen({
 
   const lotsById = useMemo(() => new Map(allLots.map((l) => [l.item_id, l])), [allLots]);
 
-  // Aggregate shopping list by Food (food_id)
+  // Aggregate shopping list by Food (food_id) and classify into 3 supermarket aisles
   const shoppingList = useMemo<ShoppingGroup[]>(() => {
     const map = new Map<number, ShoppingGroup>();
     for (const item of alerts.low_stock_items) {
@@ -78,6 +117,7 @@ export function AlertsCenterScreen({
           food_name: item.food_name,
           category_name: item.category_name,
           unit_name: item.unit_name,
+          aisle: classifyShoppingAisle(item.category_name, item.area_type, item.location_name),
           current_total: item.current_quantity,
           min_target: item.min_threshold,
           suggested_buy_total: item.suggested_buy_quantity,
@@ -91,8 +131,19 @@ export function AlertsCenterScreen({
         );
       }
     }
-    return Array.from(map.values());
+    return Array.from(map.values()).sort((a, b) => a.food_name.localeCompare(b.food_name, 'vi'));
   }, [alerts.low_stock_items]);
+
+  const shoppingByAisle = useMemo(() => {
+    const order: ShoppingAisleKey[] = ['fresh_chilled', 'frozen', 'pantry_dry'];
+    return order
+      .map((key) => ({
+        key,
+        ...SHOPPING_AISLE_META[key],
+        items: shoppingList.filter((g) => g.aisle === key),
+      }))
+      .filter((section) => section.items.length > 0);
+  }, [shoppingList]);
 
   const handleScan = async () => {
     setScanning(true);
@@ -102,16 +153,22 @@ export function AlertsCenterScreen({
 
   const handleCopyShoppingList = async () => {
     if (shoppingList.length === 0) return;
-    const lines = [
-      `DANH SÁCH CẦN MUA BỔ SUNG (Ngày ${alerts.reference_date})`,
-      ...shoppingList.map(
-        (g, idx) =>
-          `${idx + 1}. ${g.food_name} (${g.food_code}): Mua ~${formatQuantity(g.suggested_buy_total)} ${g.unit_name} (tồn hiện tại: ${formatQuantity(g.current_total)} ${g.unit_name})`,
-      ),
-    ];
+    const lines: string[] = [`DANH SÁCH ĐI CHỢ THÔNG MINH THEO QUẦY (Ngày ${alerts.reference_date})`];
+    for (const aisle of shoppingByAisle) {
+      lines.push(`\n${aisle.icon} ${aisle.label.toUpperCase()} (${aisle.items.length} món):`);
+      aisle.items.forEach((g, idx) => {
+        lines.push(
+          `  ${idx + 1}. ${g.food_name} (${g.food_code}): Mua ~${formatQuantity(g.suggested_buy_total)} ${g.unit_name} (tồn: ${formatQuantity(g.current_total)} ${g.unit_name})`,
+        );
+      });
+    }
     const ok = await copyTextToClipboard(lines.join('\n'));
     if (ok) {
-      onNotify('success', 'Đã sao chép danh sách đi chợ', `${shoppingList.length} mặt hàng vào clipboard.`);
+      onNotify(
+        'success',
+        'Đã sao chép danh sách đi chợ chia 3 quầy',
+        `${shoppingList.length} mặt hàng (${shoppingByAisle.length} quầy) vào clipboard.`,
+      );
     } else {
       onNotify('info', 'Không thể truy cập clipboard tự động', 'Bạn có thể bôi đen trực tiếp bảng cần mua bên dưới.');
     }
@@ -500,12 +557,12 @@ export function AlertsCenterScreen({
             )}
           </section>
 
-          {/* Right: Aggregated Shopping Summary */}
+          {/* Right: Smart 3-Aisle Shopping Summary */}
           <aside className="hairline-card panel-card">
             <div className="panel-header">
               <div>
-                <h2 className="t-card-title">Danh sách Cần mua (Gom theo Món)</h2>
-                <p className="t-meta">Sẵn sàng sao chép hoặc in khi đi siêu thị / chợ</p>
+                <h2 className="t-card-title">Danh sách Đi chợ Thông minh (Gom 3 Quầy hàng)</h2>
+                <p className="t-meta">Tự động phân quầy siêu thị — Sẵn sàng sao chép hoặc in</p>
               </div>
               <div className="toolbar-actions">
                 <button
@@ -534,22 +591,47 @@ export function AlertsCenterScreen({
             {shoppingList.length === 0 ? (
               <div className="empty-well">Chưa có mặt hàng nào cần mua bổ sung.</div>
             ) : (
-              <ul className="shopping-summary-list">
-                {shoppingList.map((group) => (
-                  <li key={group.food_id} className="shopping-summary-item">
-                    <div>
-                      <strong>{group.food_name}</strong>
-                      <div className="t-micro mono-num">
-                        {group.food_code} · {group.category_name} · Tồn hiện tại:{' '}
-                        {formatQuantity(group.current_total)} {group.unit_name}
-                      </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                {shoppingByAisle.map((aisle) => (
+                  <div key={aisle.key} data-testid={`dsk-shopping-aisle-${aisle.key}`}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '6px 10px',
+                        borderRadius: 8,
+                        background: 'var(--bg-subtle, #f8fafc)',
+                        border: '1px solid var(--border-subtle, #e2e8f0)',
+                        marginBottom: 8,
+                        fontSize: 12,
+                        fontWeight: 700,
+                      }}
+                    >
+                      <span>
+                        {aisle.icon} {aisle.label}
+                      </span>
+                      <span className="badge badge-info mono-num">{aisle.items.length} món</span>
                     </div>
-                    <span className="badge badge-info mono-num">
-                      Mua ~{formatQuantity(group.suggested_buy_total)} {group.unit_name}
-                    </span>
-                  </li>
+                    <ul className="shopping-summary-list">
+                      {aisle.items.map((group) => (
+                        <li key={group.food_id} className="shopping-summary-item">
+                          <div>
+                            <strong>{group.food_name}</strong>
+                            <div className="t-micro mono-num">
+                              {group.food_code} · {group.category_name} · Tồn hiện tại:{' '}
+                              {formatQuantity(group.current_total)} {group.unit_name}
+                            </div>
+                          </div>
+                          <span className="badge badge-info mono-num">
+                            Mua ~{formatQuantity(group.suggested_buy_total)} {group.unit_name}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 ))}
-              </ul>
+              </div>
             )}
           </aside>
         </div>

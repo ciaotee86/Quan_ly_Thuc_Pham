@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: fefo-quan-ly-thuc-pham
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python server/tcp_server.py
+    healthCheckPath: /api/status
+    envVars:
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: PYTHON_VERSION
+        value: "3.12.0"
+      # Optional: Fill both below in Render Dashboard to persist SQLite on Turso Cloud (free tier).
+      # Leave empty to run standard local SQLite (auto-seeds from database/seed_data.sql).
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false

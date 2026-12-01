@@ -605,6 +605,9 @@ export function useMobileClient() {
         showToast(event.summary);
       } else if (event.type === 'CLIENT_DISCONNECTED' || event.type === 'SERVER_STATUS_CHANGED') {
         showToast(event.summary);
+        if (event.type === 'SERVER_STATUS_CHANGED' && event.summary.includes('khởi động lại')) {
+          void refreshAllData({ silent: true, source: 'push' });
+        }
       }
     });
     return unsubscribePush;
@@ -683,6 +686,38 @@ export function useMobileClient() {
     [refreshAllData, showToast, transport],
   );
 
+  // Seamless auto-connect when opened live from Python TCP Server (port 8080) or via QR code
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof fetch !== 'function') return;
+    const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '').toLowerCase() : '';
+    if (ua.includes('jsdom') || ua.includes('happy-dom')) return;
+    if (window.location?.port !== '8080') return;
+    if (transport.getSnapshot().connection_state === 'CONNECTED') return;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(`${window.location.origin}/api/status`);
+        if (!res.ok || cancelled) return;
+        const st = (await res.json()) as { lan_ip?: string; port?: number; pairing_pin?: string };
+        const params = new URLSearchParams(window.location.search);
+        const pin = params.get('pin') || st.pairing_pin || '4829';
+        const ip = window.location.hostname || st.lan_ip || '127.0.0.1';
+        const port = Number(window.location.port) || Number(st.port) || 8080;
+        if (cancelled) return;
+        await connectToServer({ ip, port, pairing_pin: pin });
+      } catch {
+        // Fallback cleanly to manual MOB-00 connect screen
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // Run once on mount in live Python port 8080 mode
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const retryConnection = useCallback(async () => {
     const snap = transport.getSnapshot();
     const res = await transport.connect({
@@ -739,12 +774,13 @@ export function useMobileClient() {
     (offline: boolean) => {
       transport.setSimulatedNetworkOffline(offline);
       if (offline) {
-        showToast('Đã bật mô phỏng mất Wi-Fi / Offline Chỉ xem.');
+        showToast('Đã bật mô phỏng mất Wi-Fi / Offline (đã ngắt SSE khỏi Server).');
       } else {
-        showToast('Đã khôi phục mạng LAN mô phỏng — bấm Thử lại hoặc Đồng bộ để kết nối lại.');
+        showToast('Đang kết nối lại với Server...');
+        void retryConnection();
       }
     },
-    [showToast, transport],
+    [retryConnection, showToast, transport],
   );
 
   const setClientFaultOverride = useCallback(

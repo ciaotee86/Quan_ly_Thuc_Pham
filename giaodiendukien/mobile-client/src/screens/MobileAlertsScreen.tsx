@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -13,6 +13,36 @@ import {
   formatDaysRemainingLabel,
   formatIsoDateShort,
 } from '../domain/food-lot-presentation';
+
+type MobileShoppingAisleKey = 'fresh_chilled' | 'frozen' | 'pantry_dry';
+
+const MOBILE_FRESH_CHILLED_CATS = new Set([
+  'thịt tươi sống',
+  'thủy hải sản tươi',
+  'gia cầm & trứng',
+  'rau lá xanh',
+  'củ & quả nấu canh',
+  'nấm & rau mầm',
+  'sữa tươi & sữa chua',
+  'bơ & phô mai',
+  'thịt nguội & xúc xích',
+  'trái cây tươi nhiệt đới',
+  'thảo mộc & rau thơm',
+]);
+
+const MOBILE_AISLE_META: Record<MobileShoppingAisleKey, { icon: string; label: string }> = {
+  fresh_chilled: { icon: '🥬', label: 'Quầy Đồ Tươi Sống & Bảo quản mát' },
+  frozen: { icon: '❄️', label: 'Quầy Thực phẩm Đông lạnh' },
+  pantry_dry: { icon: '🧂', label: 'Quầy Đồ Khô, Gia vị & Đóng gói' },
+};
+
+function classifyMobileAisle(item: StockAlertItem): MobileShoppingAisleKey {
+  const cat = (item.category_name || '').trim().toLowerCase();
+  const loc = (item.location_name || '').trim().toLowerCase();
+  if (cat === 'đồ đông lạnh ăn liền' || loc.includes('ngăn đông')) return 'frozen';
+  if (MOBILE_FRESH_CHILLED_CATS.has(cat) || item.area_type === 'Trong tủ lạnh') return 'fresh_chilled';
+  return 'pantry_dry';
+}
 
 interface MobileAlertsScreenProps {
   alerts: AlertsSummary | null;
@@ -44,6 +74,17 @@ export function MobileAlertsScreen({
   const lowStockItems = alerts?.low_stock_items ?? [];
   const expiryCount = expiredItems.length + expiringSoonItems.length;
   const stockCount = lowStockItems.length;
+
+  const groupedLowStockByAisle = useMemo(() => {
+    const order: MobileShoppingAisleKey[] = ['fresh_chilled', 'frozen', 'pantry_dry'];
+    return order
+      .map((key) => ({
+        key,
+        ...MOBILE_AISLE_META[key],
+        items: lowStockItems.filter((item) => classifyMobileAisle(item) === key),
+      }))
+      .filter((group) => group.items.length > 0);
+  }, [lowStockItems]);
 
   return (
     <main className="mob-main-scroll" data-testid="mob-screen-MOB-05">
@@ -265,73 +306,91 @@ export function MobileAlertsScreen({
           </p>
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' }}>
-          {lowStockItems.map((item) => (
-            <article
-              key={item.item_id}
-              className="mob-food-card"
-              style={{ borderLeft: '4px solid var(--status-lowstock-base)' }}
-              data-testid={`mob-alert-lowstock-${item.item_id}`}
-            >
-              <button
-                type="button"
-                className="mob-food-card-main"
-                onClick={() => onOpenItemDetail(item.item_id)}
-              >
-                <div className="mob-food-card-body">
-                  <div className="mob-food-card-top">
-                    <h3 className="mob-food-card-title">{item.food_name}</h3>
-                    <span
-                      className={`badge ${
-                        item.status === 'Đã hết' ? 'badge-empty' : 'badge-lowstock'
-                      }`}
-                    >
-                      {item.status === 'Đã hết' ? 'Đã hết' : 'Cạn kho · Dưới min'}
-                    </span>
-                  </div>
-                  <div className="mob-food-meta-row">
-                    <span>
-                      Còn{' '}
-                      <strong className="mono-num" style={{ color: 'var(--text-primary)' }}>
-                        {item.current_quantity}
-                      </strong>{' '}
-                      / Ngưỡng min{' '}
-                      <strong className="mono-num">
-                        {item.min_threshold} {item.unit_name}
-                      </strong>
-                    </span>
-                  </div>
-                  <div className="mob-food-meta-row">
-                    <span style={{ color: 'var(--accent-hover)', fontWeight: 600 }}>
-                      Gợi ý mua thêm: +{item.suggested_buy_quantity} {item.unit_name}
-                    </span>
-                  </div>
-                </div>
-              </button>
-
-              <div className="mob-food-card-actions">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  style={{ minHeight: 40, padding: '0 10px', fontSize: 13 }}
-                  disabled={isOfflineReadOnly}
-                  onClick={() => onCreateNewBatch(item)}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-3)' }}>
+          {groupedLowStockByAisle.map((aisle) => (
+            <section key={aisle.key} aria-label={aisle.label} data-testid={`mob-shopping-aisle-${aisle.key}`}>
+              <div className="mob-section-head" style={{ marginBottom: 'var(--sp-2)' }}>
+                <h2
+                  className="mob-section-label"
+                  style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--text-primary)' }}
                 >
-                  <PackagePlus size={15} aria-hidden="true" />
-                  <span>Tạo lô mới</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  style={{ minHeight: 40, padding: '0 14px', fontSize: 13 }}
-                  disabled={isOfflineReadOnly}
-                  data-testid={`mob-alert-restock-${item.item_id}`}
-                  onClick={() => onRestockItem(item)}
-                >
-                  Đã mua — Nhập thêm
-                </button>
+                  <span aria-hidden="true">{aisle.icon}</span>
+                  <span>
+                    {aisle.label} ({aisle.items.length})
+                  </span>
+                </h2>
               </div>
-            </article>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' }}>
+                {aisle.items.map((item) => (
+                  <article
+                    key={item.item_id}
+                    className="mob-food-card"
+                    style={{ borderLeft: '4px solid var(--status-lowstock-base)' }}
+                    data-testid={`mob-alert-lowstock-${item.item_id}`}
+                  >
+                    <button
+                      type="button"
+                      className="mob-food-card-main"
+                      onClick={() => onOpenItemDetail(item.item_id)}
+                    >
+                      <div className="mob-food-card-body">
+                        <div className="mob-food-card-top">
+                          <h3 className="mob-food-card-title">{item.food_name}</h3>
+                          <span
+                            className={`badge ${
+                              item.status === 'Đã hết' ? 'badge-empty' : 'badge-lowstock'
+                            }`}
+                          >
+                            {item.status === 'Đã hết' ? 'Đã hết' : 'Cạn kho · Dưới min'}
+                          </span>
+                        </div>
+                        <div className="mob-food-meta-row">
+                          <span>
+                            Còn{' '}
+                            <strong className="mono-num" style={{ color: 'var(--text-primary)' }}>
+                              {item.current_quantity}
+                            </strong>{' '}
+                            / Ngưỡng min{' '}
+                            <strong className="mono-num">
+                              {item.min_threshold} {item.unit_name}
+                            </strong>
+                          </span>
+                        </div>
+                        <div className="mob-food-meta-row">
+                          <span style={{ color: 'var(--accent-hover)', fontWeight: 600 }}>
+                            Gợi ý mua thêm: +{item.suggested_buy_quantity} {item.unit_name}
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+
+                    <div className="mob-food-card-actions">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ minHeight: 40, padding: '0 10px', fontSize: 13 }}
+                        disabled={isOfflineReadOnly}
+                        onClick={() => onCreateNewBatch(item)}
+                      >
+                        <PackagePlus size={15} aria-hidden="true" />
+                        <span>Tạo lô mới</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        style={{ minHeight: 40, padding: '0 14px', fontSize: 13 }}
+                        disabled={isOfflineReadOnly}
+                        data-testid={`mob-alert-restock-${item.item_id}`}
+                        onClick={() => onRestockItem(item)}
+                      >
+                        Đã mua — Nhập thêm
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </section>
           ))}
         </div>
       )}

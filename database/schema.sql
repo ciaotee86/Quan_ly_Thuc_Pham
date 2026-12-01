@@ -1,3 +1,10 @@
+-- =============================================================================
+-- HỆ THỐNG QUẢN LÝ THỰC PHẨM GIA ĐÌNH & GỢI Ý TIÊU THỤ THEO NGUYÊN TẮC FEFO
+-- Phân hệ Cơ sở dữ liệu: SQLite chuẩn 3NF, An toàn ACID, WAL Mode
+-- Thành viên phụ trách CSDL: NGUYỄN THIỆN QUÂN (u3-thienquan)
+-- Kiến trúc tách lớp 4 tầng & Chuẩn hóa Invariant 4: QUỐC THỊNH (u1-quocthinh)
+-- =============================================================================
+
 PRAGMA foreign_keys = ON;
 
 -- =============================================================================
@@ -18,14 +25,14 @@ CREATE TABLE IF NOT EXISTS units (
 
 CREATE TABLE IF NOT EXISTS storage_locations (
     location_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    area_type TEXT NOT NULL,
+    area_type TEXT NOT NULL,                  -- 'FREEZER', 'CHILLER', 'DOOR', 'VEG_BOX', 'PANTRY'
     location_name TEXT NOT NULL UNIQUE,
     description TEXT
 );
 
 CREATE TABLE IF NOT EXISTS foods (
     food_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    food_code TEXT NOT NULL UNIQUE,
+    food_code TEXT NOT NULL UNIQUE,           -- Mã định danh: RAU_01, THIT_02...
     food_name TEXT NOT NULL,
     category_id INTEGER NOT NULL,
     brand TEXT,
@@ -34,26 +41,28 @@ CREATE TABLE IF NOT EXISTS foods (
     FOREIGN KEY (category_id) REFERENCES categories(category_id) ON UPDATE CASCADE ON DELETE RESTRICT
 );
 
+-- Tồn kho lô thực phẩm & Ràng buộc chống âm kho (Hard Constraints)
 CREATE TABLE IF NOT EXISTS food_items (
     item_id INTEGER PRIMARY KEY AUTOINCREMENT,
     food_id INTEGER NOT NULL,
     location_id INTEGER NOT NULL,
     unit_id INTEGER NOT NULL,
-    current_quantity REAL NOT NULL CHECK (current_quantity >= 0),
-    min_threshold REAL DEFAULT 0 CHECK (min_threshold >= 0),
+    current_quantity REAL NOT NULL CHECK (current_quantity >= 0), -- Chống âm kho cấp CSDL
+    min_threshold REAL DEFAULT 0 CHECK (min_threshold >= 0),      -- Ngưỡng cảnh báo sắp hết
     import_date TEXT NOT NULL DEFAULT (DATE('now', 'localtime')),
     expiration_date TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'ACTIVE',
+    status TEXT NOT NULL DEFAULT 'ACTIVE',                        -- 'ACTIVE', 'CONSUMED', 'DISCARDED'
     notes TEXT,
     FOREIGN KEY (food_id) REFERENCES foods(food_id) ON UPDATE CASCADE ON DELETE RESTRICT,
     FOREIGN KEY (location_id) REFERENCES storage_locations(location_id) ON UPDATE CASCADE ON DELETE RESTRICT,
     FOREIGN KEY (unit_id) REFERENCES units(unit_id) ON UPDATE CASCADE ON DELETE RESTRICT
 );
 
+-- Sổ cái biến động kho (Audit Log - Bất biến)
 CREATE TABLE IF NOT EXISTS inventory_transactions (
     transaction_id INTEGER PRIMARY KEY AUTOINCREMENT,
     item_id INTEGER NOT NULL,
-    action_type TEXT NOT NULL,
+    action_type TEXT NOT NULL,                                    -- 'IMPORT', 'USE', 'ADJUST', 'DISCARD'
     change_quantity REAL NOT NULL,
     remaining_quantity REAL NOT NULL CHECK (remaining_quantity >= 0),
     reason TEXT,

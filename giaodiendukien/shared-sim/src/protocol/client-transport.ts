@@ -23,6 +23,7 @@ import type {
   WireRpcEnvelope,
   WireRpcReply,
 } from '../domain/protocol-contracts';
+import { isRealBrowserEnvironment } from './python-live-bridge';
 import { BROADCAST_CHANNEL_NAME, SimulatedServerNode } from './simulated-server-node';
 
 export type ClientConnectionState = 'DISCONNECTED' | 'CONNECTING' | 'CONNECTED' | 'OFFLINE_CACHED';
@@ -184,11 +185,23 @@ export class SimulatedClientTransport {
 
     this.loadPersistedState();
 
+    const isLivePort8080 = isRealBrowserEnvironment() && window.location.port === '8080';
+    if (isLivePort8080) {
+      const hostIp = window.location.hostname || '127.0.0.1';
+      this.simulatedLatencyMs = 0;
+      this.activeEndpoint = {
+        ...this.activeEndpoint,
+        ip: hostIp,
+        port: 8080,
+        label: 'Python TCP Server (SQLite · Port 8080)',
+      };
+    }
+
     this.unsubscribeLocalPush = this.localServer.subscribePush((event) => {
       this.handleIncomingPush(event);
     });
 
-    if (options.enableBroadcastChannel && typeof BroadcastChannel !== 'undefined') {
+    if (options.enableBroadcastChannel && !isLivePort8080 && typeof BroadcastChannel !== 'undefined') {
       this.attachBroadcastChannel();
     }
   }
@@ -287,7 +300,10 @@ export class SimulatedClientTransport {
   }
 
   private handleIncomingPush(event: ServerPushEvent): void {
-    if (event.type === 'CLIENT_DISCONNECTED' && event.target_client_id === this.clientId) {
+    if (
+      event.type === 'CLIENT_DISCONNECTED' &&
+      (event.target_client_id === this.clientId || event.target_client_id === '*')
+    ) {
       this.manuallyDisconnected = true;
       this.connectionState = this.cache.last_synced_at ? 'OFFLINE_CACHED' : 'DISCONNECTED';
       this.lastErrorMessage = event.summary;
@@ -296,6 +312,12 @@ export class SimulatedClientTransport {
       if (this.connectionState === 'CONNECTED') {
         this.connectionState = 'OFFLINE_CACHED';
         this.lastErrorMessage = 'Desktop Server vừa tạm dừng dịch vụ lắng nghe.';
+        this.notifySnapshot();
+      }
+    } else if (event.type === 'SERVER_STATUS_CHANGED' && event.summary.includes('khởi động lại')) {
+      if (!this.manuallyDisconnected && !this.simulatedNetworkOffline) {
+        this.connectionState = 'CONNECTED';
+        this.lastErrorMessage = null;
         this.notifySnapshot();
       }
     }
@@ -374,9 +396,14 @@ export class SimulatedClientTransport {
 
   public setSimulatedNetworkOffline(offline: boolean): void {
     this.simulatedNetworkOffline = offline;
-    if (offline && this.connectionState === 'CONNECTED') {
-      this.connectionState = 'OFFLINE_CACHED';
+    if (offline) {
+      if (this.connectionState === 'CONNECTED') {
+        this.connectionState = 'OFFLINE_CACHED';
+      }
       this.lastErrorMessage = 'Đang mô phỏng mất kết nối Wi-Fi / LAN (Chế độ Offline Chỉ xem).';
+      this.localServer.disconnectPythonSse();
+    } else {
+      this.lastErrorMessage = null;
     }
     this.notifySnapshot();
   }
@@ -396,6 +423,7 @@ export class SimulatedClientTransport {
     this.manuallyDisconnected = true;
     this.connectionState = this.cache.last_synced_at ? 'OFFLINE_CACHED' : 'DISCONNECTED';
     this.lastErrorMessage = 'Đã ngắt kết nối khỏi máy chủ.';
+    this.localServer.disconnectPythonSse();
     this.notifySnapshot();
   }
 
@@ -487,6 +515,8 @@ export class SimulatedClientTransport {
       };
     }
 
+    const wasClientFaultInjected =
+      this.clientFaultOverride !== 'NONE' && WRITE_ACTIONS.has(action);
     const res = await this.sendRaw(action, payload);
     this.lastLatencyMs = res.latency_ms;
 
@@ -498,9 +528,10 @@ export class SimulatedClientTransport {
       this.updateCacheFromResponse(action, payload, res.data, res.timestamp);
     } else {
       if (
-        res.error.code === 'SERVER_STOPPED' ||
-        res.error.code === 'NETWORK_DROP' ||
-        res.error.code === 'TIMEOUT'
+        !wasClientFaultInjected &&
+        (res.error.code === 'SERVER_STOPPED' ||
+          res.error.code === 'NETWORK_DROP' ||
+          res.error.code === 'TIMEOUT')
       ) {
         this.connectionState = this.cache.last_synced_at ? 'OFFLINE_CACHED' : 'DISCONNECTED';
       }
@@ -634,14 +665,17 @@ export class SimulatedClientTransport {
       return errRes;
     }
 
-    // Client-side one-shot fault simulation (useful for standalone Mobile testing)
-    if (this.clientFaultOverride !== 'NONE') {
+    // Client-side one-shot fault simulation (applies to write actions so navigating tabs does not eat the trap!)
+    if (this.clientFaultOverride !== 'NONE' && WRITE_ACTIONS.has(action)) {
       const mode = this.clientFaultOverride;
       const faultAppliesToAction = mode !== 'CONFLICT_STALE_STOCK' || action === 'USE_FOOD';
       if (faultAppliesToAction) {
         this.clientFaultOverride = 'NONE';
       }
       if (mode === 'TIMEOUT') {
+        if (isRealBrowserEnvironment() && window.location.port === '8080') {
+          await new Promise((r) => setTimeout(r, 900));
+        }
         const errRes: ServerResponse<ProtocolRequestMap[A]['res']> = {
           ok: false,
           error: {
@@ -650,9 +684,9 @@ export class SimulatedClientTransport {
           },
           request_id: reqId,
           timestamp: new Date().toISOString(),
-          latency_ms: 350,
+          latency_ms: isRealBrowserEnvironment() && window.location.port === '8080' ? 900 : 350,
         };
-        this.recordClientPacket(action, 'ERROR', 350, errRes.error.message);
+        this.recordClientPacket(action, 'ERROR', errRes.latency_ms, errRes.error.message);
         return errRes;
       }
       if (mode === 'NETWORK_DROP') {
@@ -684,8 +718,8 @@ export class SimulatedClientTransport {
         return errRes;
       }
       if (mode === 'CONFLICT_STALE_STOCK' && action === 'USE_FOOD') {
+        const usePayload = payload as ProtocolRequestMap['USE_FOOD']['req'];
         if (this.broadcastChannel) {
-          const usePayload = payload as ProtocolRequestMap['USE_FOOD']['req'];
           const peekReply = await this.tryBroadcastRpc(
             `req-peek-${Date.now()}-${this.seqCounter++}`,
             'GET_ITEM_DETAIL',
@@ -714,7 +748,28 @@ export class SimulatedClientTransport {
             return errRes;
           }
         }
-        this.localServer.setForceNextError('CONFLICT_STALE_STOCK', false);
+        const detailRes = await this.localServer.handleClientAction(
+          'GET_ITEM_DETAIL',
+          { item_id: usePayload.item_id },
+          { client_id: this.clientId, device_name: this.deviceName },
+        );
+        const currentLot = detailRes.ok ? detailRes.data.item : undefined;
+        const errRes: ServerResponse<ProtocolRequestMap[A]['res']> = {
+          ok: false,
+          error: {
+            code: 'CONFLICT_STALE_STOCK',
+            sql_state: '45000',
+            message:
+              'Xung đột tồn kho: Thiết bị khác vừa xuất dùng lô này trước khi yêu cầu của bạn tới Server.',
+            latest_quantity: currentLot?.current_quantity ?? 0,
+            unit_name: currentLot?.unit_name ?? 'đơn vị',
+          },
+          request_id: reqId,
+          timestamp: new Date().toISOString(),
+          latency_ms: 12,
+        };
+        this.recordClientPacket(action, 'ERROR', errRes.latency_ms, errRes.error.message);
+        return errRes;
       }
     }
 

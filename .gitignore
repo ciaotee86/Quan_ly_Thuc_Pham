@@ -23,3 +23,12 @@ docs/
 giaodiendukien/docs/
 *.docx
 !giaodiendukien/database/*.sql
+Phân rã chức năng quản lý thực phẩm nhóm thầy bùa mao sơn .txt
+
+# Android & Desktop EXE local build caches / heavy binaries
+android-app/.gradle/
+android-app/local.properties
+android-app/app/build/
+desktop-exe/*.exe
+desktop-exe/build_tmp/
+desktop-exe/fefo_data/

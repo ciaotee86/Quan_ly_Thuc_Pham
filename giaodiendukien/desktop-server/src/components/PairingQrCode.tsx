@@ -1,95 +1,82 @@
 import { useMemo } from 'react';
+import QRCode from 'qrcode';
 
 interface PairingQrCodeProps {
   ip: string;
   port: number;
   pin: string;
+  wifiSsid?: string;
   size?: number;
 }
 
-const GRID_SIZE = 21;
+export function PairingQrCode({ ip, port, pin, wifiSsid, size = 148 }: PairingQrCodeProps) {
+  const mobileUrl = `http://${ip}:${port}/mobile/?autoconnect=1&pin=${encodeURIComponent(pin)}`;
 
-function isFinderModule(row: number, col: number): boolean | null {
-  const corners: Array<[number, number]> = [
-    [0, 0],
-    [0, GRID_SIZE - 7],
-    [GRID_SIZE - 7, 0],
-  ];
-  for (const [r0, c0] of corners) {
-    if (row >= r0 && row < r0 + 7 && col >= c0 && col < c0 + 7) {
-      const dr = row - r0;
-      const dc = col - c0;
-      if (dr === 0 || dr === 6 || dc === 0 || dc === 6) return true;
-      if (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4) return true;
-      return false;
-    }
-  }
-  return null;
-}
-
-export function PairingQrCode({ ip, port, pin, size = 112 }: PairingQrCodeProps) {
-  const payload = `FOODMGMT://${ip}:${port}?pin=${pin}`;
-
-  const modules = useMemo(() => {
-    let hash = 2166136261;
-    for (let i = 0; i < payload.length; i += 1) {
-      hash ^= payload.charCodeAt(i);
-      hash = Math.imul(hash, 16777619);
-    }
-
-    const cells: boolean[][] = [];
-    for (let r = 0; r < GRID_SIZE; r += 1) {
-      const row: boolean[] = [];
-      for (let c = 0; c < GRID_SIZE; c += 1) {
-        const finder = isFinderModule(r, c);
-        if (finder !== null) {
-          row.push(finder);
-          continue;
+  const qrMatrix = useMemo(() => {
+    const qr = QRCode.create(mobileUrl, { errorCorrectionLevel: 'M' });
+    const count = qr.modules.size;
+    const data = qr.modules.data;
+    const cells: Array<{ x: number; y: number }> = [];
+    for (let r = 0; r < count; r += 1) {
+      for (let c = 0; c < count; c += 1) {
+        if (data[r * count + c]) {
+          cells.push({ x: c, y: r });
         }
-        // Timing strips
-        if (r === 6 || c === 6) {
-          row.push((r + c) % 2 === 0);
-          continue;
-        }
-        // Deterministic pseudo-random module derived from endpoint + pin
-        const seed = (hash ^ ((r + 1) * 73856093) ^ ((c + 1) * 19349663)) >>> 0;
-        row.push((seed % 11) < 5);
       }
-      cells.push(row);
     }
-    return cells;
-  }, [payload]);
+    return { count, cells };
+  }, [mobileUrl]);
 
-  const cellSize = 4;
-  const viewWidth = (GRID_SIZE + 2) * cellSize;
+  const quietZone = 2;
+  const viewSize = qrMatrix.count + quietZone * 2;
 
   return (
     <div className="qr-preview-box" aria-label={`Mã QR kết nối ${ip}:${port}`}>
       <svg
         width={size}
         height={size}
-        viewBox={`0 0 ${viewWidth} ${viewWidth}`}
+        viewBox={`0 0 ${viewSize} ${viewSize}`}
+        shapeRendering="crispEdges"
         role="img"
         aria-label={`Mã QR ghép nối Server ${ip}:${port} PIN ${pin}`}
       >
-        <rect x={0} y={0} width={viewWidth} height={viewWidth} fill="#FFFFFF" rx={4} />
-        {modules.map((row, r) =>
-          row.map((filled, c) =>
-            filled ? (
-              <rect
-                key={`${r}-${c}`}
-                x={(c + 1) * cellSize}
-                y={(r + 1) * cellSize}
-                width={cellSize}
-                height={cellSize}
-                fill="#0F172A"
-              />
-            ) : null,
-          ),
-        )}
+        <rect x={0} y={0} width={viewSize} height={viewSize} fill="#FFFFFF" />
+        {qrMatrix.cells.map((cell) => (
+          <rect
+            key={`${cell.y}-${cell.x}`}
+            x={cell.x + quietZone}
+            y={cell.y + quietZone}
+            width={1}
+            height={1}
+            fill="#0F172A"
+          />
+        ))}
       </svg>
       <div className="qr-caption mono-num">
         {ip}:{port} · PIN {pin}
+      </div>
+      {wifiSsid ? (
+        <div style={{ marginTop: 4, fontSize: 11, fontWeight: 600, color: '#0369a1' }}>
+          📶 Wi-Fi đang kết nối: {wifiSsid}
+        </div>
+      ) : null}
+      <div style={{ marginTop: 6, textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <a
+          href="/mobile/"
+          target="_blank"
+          rel="noreferrer"
+          style={{ fontSize: 12, fontWeight: 600, color: '#0f766e', textDecoration: 'underline' }}
+        >
+          📱 Mobile Client: http://{ip}:{port}/mobile/
+        </a>
+        <a
+          href="/"
+          target="_blank"
+          rel="noreferrer"
+          style={{ fontSize: 11, fontWeight: 500, color: '#334155', textDecoration: 'underline' }}
+        >
+          💻 Web Client (PC): http://{ip}:{port}/
+        </a>
       </div>
     </div>
   );

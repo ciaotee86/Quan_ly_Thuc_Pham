@@ -91,7 +91,7 @@ function classifyConnectionError(err: ProtocolError): { title: string; hint: str
     case 'DB_ERROR':
       return {
         title: 'Desktop Server gặp lỗi CSDL',
-        hint: 'Server đang chạy nhưng không truy vấn được MySQL giả lập. Kiểm tra trạng thái DB trên Desktop.',
+        hint: 'Server đang chạy nhưng không truy vấn được SQLite 3NF. Kiểm tra trạng thái DB trên Desktop.',
       };
     default:
       return {
@@ -135,10 +135,34 @@ export function ConnectServerScreen({
   const [qrRawJson, setQrRawJson] = useState('{"ip":"192.168.1.10","port":8080,"pin":"4829"}');
   const [qrParseError, setQrParseError] = useState<string | null>(null);
 
+  const androidBridge =
+    typeof window !== 'undefined'
+      ? (
+          window as unknown as {
+            AndroidBridge?: {
+              connectToServer?: (ip: string, port: number) => void;
+              openServerSetup?: () => void;
+              getDeviceLabel?: () => string;
+            };
+          }
+        ).AndroidBridge
+      : undefined;
+
   const runConnect = async (targetIp: string, targetPort: number, targetPin: string) => {
     setIsConnecting(true);
     setConnError(null);
     setSuccessLatencyMs(null);
+
+    // When running inside the native Android APK and user points to a different LAN server IP/Port,
+    // delegate directly to the native Android WebView switcher so it loads the new server cleanly.
+    if (androidBridge?.connectToServer && typeof window !== 'undefined') {
+      const currentHost = window.location.hostname;
+      const currentPort = Number(window.location.port || '80');
+      if (targetIp.trim() !== currentHost || targetPort !== currentPort) {
+        androidBridge.connectToServer(targetIp.trim(), targetPort);
+        return;
+      }
+    }
 
     try {
       const res = await onConnect({
@@ -237,6 +261,17 @@ export function ConnectServerScreen({
             </p>
           </div>
         </div>
+        {androidBridge?.openServerSetup && (
+          <button
+            type="button"
+            className="btn-outline"
+            style={{ width: '100%', minHeight: 40, fontWeight: 600 }}
+            onClick={() => androidBridge.openServerSetup?.()}
+          >
+            <Wifi size={15} aria-hidden="true" />
+            <span>Tự động tìm Server trong mạng Wi-Fi (Android APK)</span>
+          </button>
+        )}
         {snapshot.simulated_network_offline && (
           <div className="mob-banner-alert mob-banner-alert-warning">
             <span style={{ fontSize: 'var(--text-xs)' }}>

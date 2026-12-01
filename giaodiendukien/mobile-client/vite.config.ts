@@ -6,11 +6,16 @@ import { defineConfig } from 'vite';
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
+  base: '/mobile/',
   plugins: [react()],
   resolve: {
     alias: {
       '@food-mgmt/shared-sim': path.resolve(currentDir, '../shared-sim/src/index.ts'),
     },
+  },
+  build: {
+    outDir: path.resolve(currentDir, '../../client/mobile'),
+    emptyOutDir: true,
   },
   server: {
     port: 5174,

@@ -27,6 +27,7 @@ import type {
   GetStatsPayload,
   ServerStatusSnapshot,
 } from '@food-mgmt/shared-sim';
+import type { AppRoleMode } from '../domain/app-role-mode';
 import type { DesktopScreenId } from '../state/useDesktopServer';
 import {
   formatDaysRemainingLabel,
@@ -37,6 +38,7 @@ import { AnalyticsCharts } from '../components/AnalyticsCharts';
 import { PairingQrCode } from '../components/PairingQrCode';
 
 interface DashboardServerScreenProps {
+  roleMode?: AppRoleMode;
   status: ServerStatusSnapshot;
   stats: AnalyticsSnapshot | null;
   statsQuery: GetStatsPayload;
@@ -62,6 +64,7 @@ interface DashboardServerScreenProps {
 }
 
 export function DashboardServerScreen({
+  roleMode = 'combined-test',
   status,
   stats,
   statsQuery,
@@ -101,18 +104,353 @@ export function DashboardServerScreen({
     }
   }, [status.effective_date, stats?.start_date, statsQuery.range_days]);
 
+  const isWebClient = roleMode === 'web-client';
+  const isServerConsole = roleMode === 'server-console';
   const serverRunning = status.runtime.server_running;
   const dbHealthy = status.runtime.db_healthy;
   const activeClients = status.connected_clients.filter((c) => c.status === 'Connected');
   const urgentFefoTop = (fefo?.items ?? []).slice(0, 5);
   const lotsById = new Map(allLots.map((l) => [l.item_id, l]));
 
+  if (isServerConsole) {
+    return (
+      <div className="screen-stack" data-testid="dsk-screen-DSK-01">
+        <div className="screen-header-bar">
+          <div>
+            <h1 className="t-view-title">Bảng Giám sát & Điều khiển TCP Socket Server</h1>
+            <p className="t-meta">
+              Lắng nghe trên <strong className="mono-num">0.0.0.0:{status.system_config.server_port}</strong> ·
+              {status.wifi_ssid ? (
+                <>
+                  {' '}Wi-Fi: <strong>{status.wifi_ssid}</strong> (<strong className="mono-num">{status.system_config.server_ip}</strong>) ·
+                </>
+              ) : (
+                <>
+                  {' '}IP LAN: <strong className="mono-num">{status.system_config.server_ip}</strong> ·
+                </>
+              )}
+              {' '}CSDL: <strong className="mono-num">database/food_management.db (SQLite 3NF · WAL)</strong>
+            </p>
+          </div>
+
+          <div className="toolbar-actions">
+            <button
+              type="button"
+              className={`btn btn-sm ${serverRunning ? 'btn-danger' : 'btn-primary'}`}
+              onClick={onToggleServerRunning}
+              data-testid="dsk-server-toggle-listener"
+            >
+              {serverRunning ? <Square size={12} /> : <Play size={12} />}
+              <span>{serverRunning ? 'Tạm dừng Server' : 'Bật Server'}</span>
+            </button>
+            <a
+              href="/"
+              target="_blank"
+              rel="noreferrer"
+              className="btn btn-primary btn-sm"
+              style={{ textDecoration: 'none' }}
+            >
+              💻 Mở Web Client (PC)
+            </a>
+            <a
+              href="/mobile/"
+              target="_blank"
+              rel="noreferrer"
+              className="btn btn-secondary btn-sm"
+              style={{ textDecoration: 'none' }}
+            >
+              📱 Mở Mobile Client
+            </a>
+          </div>
+        </div>
+
+        {/* 4 Server-focused KPI Tiles */}
+        <div className="kpi-grid">
+          <div className="hairline-card kpi-tile">
+            <div className="kpi-top">
+              <span className="kpi-label">Trạng thái TCP Listener</span>
+              <Radio size={16} className={serverRunning ? 'kpi-icon-teal' : 'kpi-icon-red'} />
+            </div>
+            <div className="kpi-num kpi-value" style={{ fontSize: 22 }}>
+              {serverRunning ? `Listening :${status.system_config.server_port}` : 'Stopped'}
+            </div>
+            <div className="kpi-sub mono-num">
+              <span>LAN {status.system_config.server_ip}:{status.system_config.server_port} · PIN {status.system_config.pairing_pin}</span>
+            </div>
+          </div>
+
+          <div className="hairline-card kpi-tile">
+            <div className="kpi-top">
+              <span className="kpi-label">Thiết bị Client đang kết nối</span>
+              <Smartphone size={16} className="kpi-icon-info" />
+            </div>
+            <div className="kpi-num kpi-value">{activeClients.length}</div>
+            <div className="kpi-sub">
+              <span>Chỉ tính Web Client (PC) & Mobile Client (SSE)</span>
+            </div>
+          </div>
+
+          <div className="hairline-card kpi-tile">
+            <div className="kpi-top">
+              <span className="kpi-label">CSDL SQLite 3NF (WAL)</span>
+              <Database size={16} className={dbHealthy ? 'kpi-icon-teal' : 'kpi-icon-red'} />
+            </div>
+            <div className="kpi-num kpi-value" style={{ fontSize: 22 }}>
+              {dbHealthy ? 'Connected' : 'Offline'}
+            </div>
+            <div className="kpi-sub">
+              <span>
+                <strong className="mono-num">{stats?.kpi.active_lot_count ?? 0}</strong> lô active ·{' '}
+                <strong className="mono-num">{status.packet_logs.length}</strong> gói tin log
+              </span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className="hairline-card kpi-tile"
+            onClick={() => onNavigate('DSK-07')}
+          >
+            <div className="kpi-top">
+              <span className="kpi-label">Mốc ngày & Cấu hình</span>
+              <Activity size={16} className="kpi-icon-amber" />
+            </div>
+            <div className="kpi-num kpi-value mono-num" style={{ fontSize: 22 }}>
+              {status.effective_date}
+            </div>
+            <div className="kpi-sub">
+              <ArrowUpRight size={13} />
+              <span>Quản trị Snapshot, Quick Reset & Ngưỡng FEFO</span>
+            </div>
+          </button>
+        </div>
+
+        {/* Dedicated 2-Column Server Monitor: Left = Clients & QR LAN | Right = Packet Trace Console */}
+        <div className="dashboard-bottom-grid">
+          <section className="hairline-card panel-card" style={{ minWidth: 0, overflow: 'hidden' }}>
+            <div className="panel-header">
+              <div>
+                <h2 className="t-card-title">
+                  Thiết bị Client đang kết nối ({status.connected_clients.length})
+                </h2>
+                <p className="t-meta">
+                  Danh sách thời gian thực các máy tính (Web Client) và điện thoại (Mobile Client) đang kết nối qua mạng LAN
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={onToggleQrModal}
+                data-testid="dsk-server-show-qr"
+              >
+                <QrCode size={13} />
+                <span>{!qrModalOpen ? 'Ẩn mã QR' : 'Hiện mã QR'}</span>
+              </button>
+            </div>
+
+            {!qrModalOpen ? (
+              <div className="monitor-qr-panel" style={{ marginBottom: 14 }}>
+                <PairingQrCode
+                  ip={status.system_config.server_ip}
+                  port={status.system_config.server_port}
+                  pin={status.system_config.pairing_pin}
+                  wifiSsid={status.wifi_ssid}
+                  size={128}
+                />
+                <div className="qr-info-col">
+                  <div className="t-card-title">
+                    Kết nối nhanh cùng mạng {status.wifi_ssid ? `Wi-Fi "${status.wifi_ssid}"` : 'Wi-Fi / LAN'}
+                  </div>
+                  <div className="t-meta">
+                    Đường dẫn tự động cập nhật theo IP mạng Wi-Fi hiện tại của máy chủ (không cần tải lại trang):
+                  </div>
+                  <div className="qr-kv-list mono-num">
+                    <span>Web Client (PC): http://{status.system_config.server_ip}:{status.system_config.server_port}/</span>
+                    <span>Mobile Client: http://{status.system_config.server_ip}:{status.system_config.server_port}/mobile/</span>
+                    <span>
+                      Tải App Android (APK):{' '}
+                      <a
+                        href={`http://${status.system_config.server_ip}:${status.system_config.server_port}/download/FEFO-Mobile.apk`}
+                        style={{ color: 'var(--accent)', fontWeight: 600, textDecoration: 'underline' }}
+                      >
+                        http://{status.system_config.server_ip}:{status.system_config.server_port}/download/FEFO-Mobile.apk
+                      </a>
+                    </span>
+                    <span>Pairing PIN: {status.system_config.pairing_pin}</span>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {status.connected_clients.length === 0 ? (
+              <div className="empty-well">
+                <span>
+                  Chưa có thiết bị Client nào kết nối. Hãy mở <strong>Web Client (<code>/</code>)</strong> hoặc quét mã QR bằng điện thoại (<strong><code>/mobile/</code></strong>).
+                </span>
+              </div>
+            ) : (
+              <div style={{ overflowX: 'auto', width: '100%' }}>
+                <table className="table-dense" style={{ width: '100%' }}>
+                  <thead>
+                    <tr>
+                      <th>Thiết bị Client</th>
+                      <th>IP LAN</th>
+                      <th>Thời gian</th>
+                      <th>Trạng thái</th>
+                      <th className="num-col">Quản trị</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {status.connected_clients.map((client) => (
+                      <tr key={client.client_id}>
+                        <td>
+                          <strong>{client.device_name}</strong>
+                          <div className="t-micro mono-num">{client.client_id}</div>
+                        </td>
+                        <td className="mono-num">{client.ip_address}</td>
+                        <td className="mono-num">
+                          <div style={{ fontSize: 12 }}>
+                            Vào: {client.connected_at ? client.connected_at.slice(11) : '--:--:--'}
+                          </div>
+                          <div className="t-micro">
+                            Cuối: {client.last_seen_at ? client.last_seen_at.slice(11) : '--:--:--'}
+                          </div>
+                        </td>
+                        <td>
+                          <span
+                            className={`badge ${client.status === 'Connected' ? 'badge-fresh' : 'badge-empty'}`}
+                          >
+                            {client.status === 'Connected' ? 'Đang kết nối' : 'Đã ngắt'}
+                          </span>
+                        </td>
+                        <td className="num-col">
+                          {client.status === 'Connected' ? (
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              onClick={() => onKickClient(client.client_id)}
+                              data-testid={`dsk-client-kick-${client.client_id}`}
+                            >
+                              <UserX size={12} />
+                              <span>Ngắt</span>
+                            </button>
+                          ) : (
+                            <span className="t-micro">Đã ngắt</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          <section className="hairline-card panel-card server-monitor-panel" style={{ minWidth: 0, overflow: 'hidden' }}>
+            <div className="panel-header">
+              <div>
+                <div className="inline-icon-text">
+                  <Terminal size={15} className="text-accent" />
+                  <h2 className="t-card-title">Packet Trace Console ({status.packet_logs.length})</h2>
+                </div>
+                <p className="t-meta">Luồng gói tin HTTP/TCP & Realtime SSE giữa các Client và Server</p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={onClearPacketLogs}
+                data-testid="dsk-server-clear-logs"
+              >
+                <Trash2 size={12} />
+                <span>Xóa log</span>
+              </button>
+            </div>
+
+            <div className="packet-console" style={{ minHeight: 260 }} data-testid="dsk-packet-log-list">
+              {status.packet_logs.length === 0 ? (
+                <div className="packet-empty mono-num">-- Chưa có gói tin nào được ghi nhận --</div>
+              ) : (
+                status.packet_logs.slice(0, 30).map((pkt) => (
+                  <div
+                    key={pkt.id}
+                    className="packet-line mono-num"
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      alignItems: 'baseline',
+                      gap: '6px',
+                      padding: '4px 0',
+                      borderBottom: '1px solid rgba(148, 163, 184, 0.14)',
+                    }}
+                  >
+                    <span className="pkt-time">{pkt.timestamp.slice(11)}</span>
+                    <span
+                      className={`pkt-status ${pkt.status === 'ERROR' ? 'is-err' : pkt.status === 'PUSH' ? 'is-push' : 'is-ok'}`}
+                    >
+                      {pkt.status}
+                    </span>
+                    <span className="pkt-action">{pkt.action}</span>
+                    <span className="pkt-latency">{pkt.latency_ms}ms</span>
+                    <span className="pkt-summary" style={{ wordBreak: 'break-word' }}>
+                      [{pkt.device}] {pkt.payload_summary}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <details style={{ marginTop: 12 }}>
+              <summary
+                className="t-micro"
+                style={{ cursor: 'pointer', userSelect: 'none', color: 'var(--text-secondary)', fontWeight: 600 }}
+              >
+                Công cụ Kiểm thử Mạng & Tiêm lỗi (mở khi cần demo xử lý sự cố)
+              </summary>
+              <div className="monitor-sim-bar" style={{ marginTop: 8 }}>
+                <div className="sim-control-inline">
+                  <label htmlFor="fault-mode-select" className="t-micro">
+                    Tiêm lỗi:
+                  </label>
+                  <select
+                    id="fault-mode-select"
+                    value={status.runtime.force_next_error}
+                    onChange={(e) => onSetFaultMode(e.target.value as FaultInjectionMode)}
+                    data-testid="dsk-server-fault-select"
+                  >
+                    <option value="NONE">NONE (Bình thường)</option>
+                    <option value="TIMEOUT">TIMEOUT</option>
+                    <option value="NETWORK_DROP">NETWORK_DROP</option>
+                    <option value="DB_ERROR">DB_ERROR</option>
+                    <option value="CONFLICT_STALE_STOCK">CONFLICT_STALE_STOCK</option>
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${dbHealthy ? 'btn-secondary' : 'btn-primary'}`}
+                  onClick={onToggleDbHealthy}
+                  data-testid="dsk-server-toggle-db"
+                >
+                  <Database size={12} />
+                  <span>{dbHealthy ? 'Giả lập mất DB' : 'Khôi phục DB'}</span>
+                </button>
+              </div>
+            </details>
+          </section>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="screen-stack" data-testid="dsk-screen-DSK-01">
       {/* Screen Header & Date Range Toolbar */}
       <div className="screen-header-bar">
         <div>
-          <h1 className="t-view-title">Tổng quan Kho Thực phẩm & Giám sát Server</h1>
+          <h1 className="t-view-title">
+            {isWebClient
+              ? 'Tổng quan Kho Thực phẩm Gia đình'
+              : 'Tổng quan Kho Thực phẩm & Giám sát Server'}
+          </h1>
           <p className="t-meta">
             Mốc thời gian hiệu lực: <strong className="mono-num">{status.effective_date}</strong> ·
             Ngưỡng cảnh báo: <strong className="mono-num">{status.system_config.warning_days_threshold}</strong> ngày
@@ -306,8 +644,11 @@ export function DashboardServerScreen({
       {/* SVG Analytics Charts */}
       <AnalyticsCharts stats={stats} isLoading={isLoading} />
 
-      {/* Top Urgent FEFO Preview + Server Monitor Console */}
-      <div className="dashboard-bottom-grid">
+      {/* Top Urgent FEFO Preview (+ Server Monitor Console only in combined test mode) */}
+      <div
+        className="dashboard-bottom-grid"
+        style={isWebClient ? { gridTemplateColumns: '1fr' } : undefined}
+      >
         {/* Top Urgent FEFO Table */}
         <section className="hairline-card panel-card">
           <div className="panel-header">
@@ -392,7 +733,8 @@ export function DashboardServerScreen({
           )}
         </section>
 
-        {/* Server Monitor Console */}
+        {/* Server Monitor Console (hidden in pure Web Client mode; lives at /server) */}
+        {!isWebClient ? (
         <section className="hairline-card panel-card server-monitor-panel" aria-label="Bảng giám sát Server Listener">
           <div className="panel-header">
             <div>
@@ -453,56 +795,73 @@ export function DashboardServerScreen({
             </div>
           ) : null}
 
-          {/* Fault Injection & Demo Client Simulator Toolbar */}
-          <div className="monitor-sim-bar">
-            <div className="sim-control-inline">
-              <label htmlFor="fault-mode-select" className="t-micro">
-                Tiêm lỗi (Fault Injection):
-              </label>
-              <select
-                id="fault-mode-select"
-                value={status.runtime.force_next_error}
-                onChange={(e) => onSetFaultMode(e.target.value as FaultInjectionMode)}
-                data-testid="dsk-server-fault-select"
+          {/* Collapsible Fault Injection & Demo Client Simulator Toolbar (hidden by default in live port 8080) */}
+          <details
+            open={!(typeof window !== 'undefined' && window.location?.port === '8080')}
+            style={{ marginBottom: 10 }}
+          >
+            <summary
+              className="t-micro"
+              style={{
+                cursor: 'pointer',
+                userSelect: 'none',
+                color: 'var(--text-secondary)',
+                fontWeight: 600,
+                padding: '6px 2px',
+              }}
+            >
+              🧪 Công cụ Kiểm thử Mạng & Tiêm lỗi (mở khi cần demo xử lý sự cố)
+            </summary>
+            <div className="monitor-sim-bar" style={{ marginTop: 6 }}>
+              <div className="sim-control-inline">
+                <label htmlFor="fault-mode-select" className="t-micro">
+                  Tiêm lỗi (Fault Injection):
+                </label>
+                <select
+                  id="fault-mode-select"
+                  value={status.runtime.force_next_error}
+                  onChange={(e) => onSetFaultMode(e.target.value as FaultInjectionMode)}
+                  data-testid="dsk-server-fault-select"
+                >
+                  <option value="NONE">NONE (Bình thường)</option>
+                  <option value="TIMEOUT">TIMEOUT (Hết giờ chờ)</option>
+                  <option value="NETWORK_DROP">NETWORK_DROP (Rớt mạng LAN)</option>
+                  <option value="DB_ERROR">DB_ERROR (Lỗi SQLite)</option>
+                  <option value="CONFLICT_STALE_STOCK">CONFLICT_STALE_STOCK (Xung đột tồn kho)</option>
+                </select>
+              </div>
+
+              <button
+                type="button"
+                className={`btn btn-sm ${dbHealthy ? 'btn-secondary' : 'btn-primary'}`}
+                onClick={onToggleDbHealthy}
+                data-testid="dsk-server-toggle-db"
               >
-                <option value="NONE">NONE (Bình thường)</option>
-                <option value="TIMEOUT">TIMEOUT (Hết giờ chờ)</option>
-                <option value="NETWORK_DROP">NETWORK_DROP (Rớt mạng LAN)</option>
-                <option value="DB_ERROR">DB_ERROR (Lỗi MySQL)</option>
-                <option value="CONFLICT_STALE_STOCK">CONFLICT_STALE_STOCK (Xung đột tồn kho)</option>
-              </select>
+                <Database size={12} />
+                <span>{dbHealthy ? 'Giả lập mất DB' : 'Khôi phục DB'}</span>
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={onSimulatePing}
+                data-testid="dsk-server-demo-ping"
+              >
+                <Smartphone size={12} />
+                <span>Demo Client Ping</span>
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={onSimulateUse}
+                data-testid="dsk-server-demo-use"
+              >
+                <Activity size={12} />
+                <span>Demo Mobile Xuất dùng</span>
+              </button>
             </div>
-
-            <button
-              type="button"
-              className={`btn btn-sm ${dbHealthy ? 'btn-secondary' : 'btn-primary'}`}
-              onClick={onToggleDbHealthy}
-              data-testid="dsk-server-toggle-db"
-            >
-              <Database size={12} />
-              <span>{dbHealthy ? 'Giả lập mất DB' : 'Khôi phục DB'}</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={onSimulatePing}
-              data-testid="dsk-server-demo-ping"
-            >
-              <Smartphone size={12} />
-              <span>Demo Client Ping</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={onSimulateUse}
-              data-testid="dsk-server-demo-use"
-            >
-              <Activity size={12} />
-              <span>Demo Mobile Xuất dùng</span>
-            </button>
-          </div>
+          </details>
 
           {/* Connected Clients Table */}
           <div className="monitor-subsection">
@@ -599,6 +958,7 @@ export function DashboardServerScreen({
             </div>
           </div>
         </section>
+        ) : null}
       </div>
     </div>
   );

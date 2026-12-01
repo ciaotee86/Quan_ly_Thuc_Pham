@@ -12,7 +12,14 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any, Dict, Optional
 
-from server.database import execute_mutation, query_all, query_one
+from server.database import (
+    create_snapshot as db_create_snapshot,
+    execute_mutation,
+    get_db_backend,
+    query_all,
+    query_one,
+    quick_reset as db_quick_reset,
+)
 
 
 class SystemConfigModel:
@@ -45,8 +52,10 @@ class SystemConfigModel:
             ),
             "warning_days_threshold": int(settings.get("warning_days_threshold", self.DEFAULT_WARNING_DAYS)),
             "min_quantity_default": float(settings.get("min_quantity_default", self.DEFAULT_MIN_QUANTITY)),
+            "pairing_pin": settings.get("pairing_pin", "4829"),
             "app_name": settings.get("app_name", "Hệ Thống Quản Lý Thực Phẩm Gia Đình"),
             "app_version": settings.get("app_version", "1.0.0-PROD"),
+            "db_backend": get_db_backend(),
             "raw_settings": settings,
         }
 
@@ -103,6 +112,49 @@ class SystemConfigModel:
         )
         return {"ok": True, "setting_key": clean_key, "setting_value": str_val}
 
+    def update_config(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+        """Persist multiple system settings atomically in SQLite system_settings."""
+        if not isinstance(updates, dict):
+            raise ValueError("Dữ liệu cấu hình phải là JSON object.")
+
+        if updates.get("simulation_date") or updates.get("simulated_date"):
+            self.set_simulation_date(str(updates.get("simulation_date") or updates.get("simulated_date")))
+
+        allowed_int_keys = {
+            "warning_days_threshold": (1, 30, "Ngưỡng số ngày cảnh báo sắp hết hạn"),
+            "fefo_high_days": (0, 14, "Ngưỡng ngày ưu tiên FEFO Cao"),
+            "fefo_medium_days": (1, 60, "Ngưỡng ngày ưu tiên FEFO Trung bình"),
+        }
+        for key, (min_v, max_v, desc) in allowed_int_keys.items():
+            if key in updates and updates[key] is not None:
+                val = int(updates[key])
+                if val < min_v or val > max_v:
+                    raise ValueError(f"Giá trị '{key}' phải nằm trong khoảng {min_v}..{max_v}.")
+                self.update_setting(key, val, desc)
+
+        if "min_quantity_default" in updates and updates["min_quantity_default"] is not None:
+            min_q = float(updates["min_quantity_default"])
+            if min_q < 0:
+                raise ValueError("min_quantity_default không được âm.")
+            self.update_setting("min_quantity_default", min_q, "Ngưỡng tồn kho tối thiểu mặc định")
+
+        if "timezone" in updates and updates["timezone"]:
+            self.update_setting("timezone", str(updates["timezone"]).strip(), "Múi giờ hệ thống")
+
+        if "pairing_pin" in updates and updates["pairing_pin"]:
+            pin = str(updates["pairing_pin"]).strip()
+            if len(pin) < 4:
+                raise ValueError("Mã ghép nối PIN phải có ít nhất 4 ký tự.")
+            self.update_setting("pairing_pin", pin, "Mã PIN ghép nối Mobile Client")
+
+        cfg = self.get_config()
+        return {
+            "ok": True,
+            "success": True,
+            **cfg,
+            "message": "Đã lưu cấu hình hệ thống vào CSDL SQLite thành công.",
+        }
+
     def calculate_days_left(self, expiry_date: str, system_date: Optional[str] = None) -> int:
         if not expiry_date:
             raise ValueError("expiry_date không được để trống")
@@ -126,3 +178,31 @@ class SystemConfigModel:
         if days_remaining <= med_threshold:
             return "Trung bình"
         return "Thấp"
+
+    def create_snapshot(self, backup_filename: str = "seed_backup.db") -> Dict[str, Any]:
+        """Save a SQLite snapshot of the current database state."""
+        backup_path = db_create_snapshot(backup_filename=backup_filename)
+        return {
+            "ok": True,
+            "success": True,
+            "backup_path": backup_path,
+            "simulation_date": self.get_simulation_date(),
+            "message": "Đã tạo bản sao lưu (snapshot) CSDL thành công.",
+        }
+
+    def quick_reset(
+        self,
+        backup_filename: str = "seed_backup.db",
+        force_from_seed: bool = False,
+    ) -> Dict[str, Any]:
+        """Restore database to initial seed/snapshot state in one step."""
+        res = db_quick_reset(backup_filename=backup_filename, force_from_seed=force_from_seed)
+        sim_date = self.get_simulation_date()
+        return {
+            "ok": True,
+            "success": True,
+            "backup_path": res["backup_path"],
+            "source": res["source"],
+            "simulation_date": sim_date,
+            "message": f"Đã khôi phục dữ liệu mẫu ban đầu thành công (Ngày giả lập: {sim_date}).",
+        }

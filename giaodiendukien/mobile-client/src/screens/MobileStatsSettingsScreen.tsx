@@ -376,7 +376,11 @@ export function MobileStatsSettingsScreen({
               className={isSyncing ? 'mob-spin-icon' : undefined}
               aria-hidden="true"
             />
-            <span>Đồng bộ ngay từ Server</span>
+            <span>
+              {isOfflineReadOnly && !snapshot.simulated_network_offline
+                ? 'Kết nối lại & Đồng bộ từ Server'
+                : 'Đồng bộ ngay từ Server'}
+            </span>
           </button>
 
           <button
@@ -402,83 +406,112 @@ export function MobileStatsSettingsScreen({
           )}
         </div>
 
-        {/* Prototype Network & Fault Simulator */}
-        <div
+        {/* Collapsible Network & Fault Test Tools (hidden by default in live port 8080) */}
+        <details
+          open={!(typeof window !== 'undefined' && window.location?.port === '8080')}
           style={{
             marginTop: 4,
             padding: 'var(--sp-3)',
             borderRadius: 'var(--radius-sm)',
             backgroundColor: 'var(--bg-subtle)',
             border: '1px dashed var(--border-strong)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 'var(--sp-2)',
           }}
           data-testid="mob-network-simulator"
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 13 }}>
-            <ShieldAlert size={16} style={{ color: 'var(--status-urgent-base)' }} aria-hidden="true" />
-            <span>Trình mô phỏng Mạng & Sự cố (Prototype Demo)</span>
-          </div>
-
-          <button
-            type="button"
-            className={`btn ${snapshot.simulated_network_offline ? 'btn-primary' : 'btn-secondary'} btn-fixed-full`}
-            data-testid="mob-sim-offline-toggle"
-            onClick={() => onToggleSimulatedOffline(!snapshot.simulated_network_offline)}
+          <summary
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              fontWeight: 700,
+              fontSize: 13,
+              cursor: 'pointer',
+              userSelect: 'none',
+            }}
           >
-            <WifiOff size={16} aria-hidden="true" />
-            <span>
-              {snapshot.simulated_network_offline
-                ? 'Đang mất Wi-Fi (Bấm để khôi phục mạng)'
-                : 'Bật mô phỏng mất Wi-Fi / Offline'}
-            </span>
-          </button>
+            <ShieldAlert size={16} style={{ color: 'var(--status-urgent-base)' }} aria-hidden="true" />
+            <span>Công cụ Kiểm thử Mạng & Sự cố (Demo)</span>
+          </summary>
 
-          <div className="t-micro">
-            Tiêm lỗi 1 lần vào yêu cầu kế tiếp (kiểm thử Form Preservation & Xung đột):
-          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)', marginTop: 'var(--sp-2)' }}>
+            <button
+              type="button"
+              className={`btn ${snapshot.simulated_network_offline ? 'btn-primary' : 'btn-secondary'} btn-fixed-full`}
+              data-testid="mob-sim-offline-toggle"
+              onClick={() => onToggleSimulatedOffline(!snapshot.simulated_network_offline)}
+            >
+              <WifiOff size={16} aria-hidden="true" />
+              <span>
+                {snapshot.simulated_network_offline
+                  ? 'Đang mất Wi-Fi (Bấm để khôi phục mạng)'
+                  : 'Bật mô phỏng mất Wi-Fi / Offline'}
+              </span>
+            </button>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            <button
-              type="button"
-              className={`mob-chip ${snapshot.client_fault_override === 'TIMEOUT' ? 'mob-chip-active' : ''}`}
-              style={{ minHeight: 38 }}
-              data-testid="mob-sim-fault-timeout"
-              onClick={() => onSetFaultOverride('TIMEOUT')}
-            >
-              Timeout
-            </button>
-            <button
-              type="button"
-              className={`mob-chip ${snapshot.client_fault_override === 'NETWORK_DROP' ? 'mob-chip-active' : ''}`}
-              style={{ minHeight: 38 }}
-              data-testid="mob-sim-fault-drop"
-              onClick={() => onSetFaultOverride('NETWORK_DROP')}
-            >
-              Rớt mạng
-            </button>
-            <button
-              type="button"
-              className={`mob-chip ${snapshot.client_fault_override === 'CONFLICT_STALE_STOCK' ? 'mob-chip-active' : ''}`}
-              style={{ minHeight: 38 }}
-              data-testid="mob-sim-fault-conflict"
-              onClick={() => onSetFaultOverride('CONFLICT_STALE_STOCK')}
-            >
-              Xung đột tồn kho
-            </button>
-            {snapshot.client_fault_override !== 'NONE' && (
+            <div className="t-micro">
+              Tiêm lỗi 1 lần vào yêu cầu kế tiếp (kiểm thử Form Preservation & Xung đột):
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               <button
                 type="button"
-                className="btn btn-ghost"
-                style={{ minHeight: 38, padding: '0 8px', fontSize: 12 }}
-                onClick={() => onSetFaultOverride('NONE')}
+                className={`mob-chip ${snapshot.client_fault_override === 'TIMEOUT' ? 'mob-chip-active' : ''}`}
+                style={{ minHeight: 38 }}
+                data-testid="mob-sim-fault-timeout"
+                onClick={() => onSetFaultOverride('TIMEOUT')}
               >
-                Xóa bẫy lỗi
+                Timeout
               </button>
+              <button
+                type="button"
+                className={`mob-chip ${snapshot.client_fault_override === 'NETWORK_DROP' ? 'mob-chip-active' : ''}`}
+                style={{ minHeight: 38 }}
+                data-testid="mob-sim-fault-drop"
+                onClick={() => onSetFaultOverride('NETWORK_DROP')}
+              >
+                Rớt mạng
+              </button>
+              <button
+                type="button"
+                className={`mob-chip ${snapshot.client_fault_override === 'CONFLICT_STALE_STOCK' ? 'mob-chip-active' : ''}`}
+                style={{ minHeight: 38 }}
+                data-testid="mob-sim-fault-conflict"
+                onClick={() => onSetFaultOverride('CONFLICT_STALE_STOCK')}
+              >
+                Xung đột tồn kho
+              </button>
+              {snapshot.client_fault_override !== 'NONE' && (
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ minHeight: 38, padding: '0 8px', fontSize: 12 }}
+                  onClick={() => onSetFaultOverride('NONE')}
+                >
+                  Xóa bẫy lỗi
+                </button>
+              )}
+            </div>
+
+            {snapshot.client_fault_override !== 'NONE' && (
+              <div
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  background: '#fffbeb',
+                  border: '1px solid #f59e0b',
+                  color: '#92400e',
+                  fontSize: 12,
+                  lineHeight: 1.45,
+                }}
+              >
+                <strong>Đã cài bẫy lỗi 1 lần ({snapshot.client_fault_override}):</strong>{' '}
+                {snapshot.client_fault_override === 'CONFLICT_STALE_STOCK'
+                  ? 'Hãy qua tab Trang chủ hoặc Kho rồi bấm "Dùng ngay" 1 món bất kỳ để xem cơ chế xử lý xung đột tồn kho.'
+                  : 'Hãy bấm nút "+" Thêm thực phẩm hoặc "Dùng ngay" 1 món — giao diện sẽ giữ nguyên dữ liệu đã nhập để bấm Thử lại.'}
+              </div>
             )}
           </div>
-        </div>
+        </details>
       </section>
     </main>
   );

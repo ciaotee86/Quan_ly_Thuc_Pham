@@ -9,9 +9,9 @@ Computes server-side `reference_counts` so clients never read SQLite directly.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
-from server.database import query_all
+from server.database import DatabaseTransaction, query_all, query_one
 
 
 class CatalogModel:
@@ -106,3 +106,161 @@ class CatalogModel:
             "SELECT food_id, food_code, food_name, category_id FROM foods;"
         )
         return {str(f["food_code"]).strip().upper(): f for f in foods if f.get("food_code")}
+
+    def save_category(
+        self,
+        category_name: str,
+        description: Optional[str] = None,
+        category_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        name = str(category_name or "").strip()
+        if not name:
+            raise ValueError("Tên loại thực phẩm không được để trống.")
+        desc = str(description).strip() if description is not None else None
+        with DatabaseTransaction() as conn:
+            cur = conn.cursor()
+            if category_id is not None and str(category_id).strip() != "":
+                cid = int(category_id)
+                cur.execute(
+                    "SELECT category_id FROM categories WHERE LOWER(category_name) = LOWER(?) AND category_id != ?;",
+                    (name, cid),
+                )
+                if cur.fetchone():
+                    raise ValueError(f"Loại thực phẩm '{name}' đã tồn tại.")
+                cur.execute(
+                    "UPDATE categories SET category_name = ?, description = ? WHERE category_id = ?;",
+                    (name, desc, cid),
+                )
+                if cur.rowcount == 0:
+                    raise ValueError(f"Không tìm thấy category_id = {cid}.")
+            else:
+                cur.execute("SELECT category_id FROM categories WHERE LOWER(category_name) = LOWER(?);", (name,))
+                if cur.fetchone():
+                    raise ValueError(f"Loại thực phẩm '{name}' đã tồn tại.")
+                cur.execute(
+                    "INSERT INTO categories (category_name, description) VALUES (?, ?);",
+                    (name, desc),
+                )
+                cid = int(cur.lastrowid)
+        return {"ok": True, "category_id": cid, "category_name": name, "description": desc}
+
+    def delete_category(self, category_id: int) -> Dict[str, Any]:
+        cid = int(category_id)
+        ref = query_one("SELECT COUNT(*) AS cnt FROM foods WHERE category_id = ?;", (cid,))
+        if ref and int(ref["cnt"]) > 0:
+            raise ValueError(f"Không thể xóa vì đang có {ref['cnt']} thực phẩm sử dụng danh mục này.")
+        with DatabaseTransaction() as conn:
+            cur = conn.cursor()
+            cur.execute("DELETE FROM categories WHERE category_id = ?;", (cid,))
+            if cur.rowcount == 0:
+                raise ValueError(f"Không tìm thấy category_id = {cid}.")
+        return {"ok": True, "deleted_id": cid}
+
+    def save_unit(
+        self,
+        unit_name: str,
+        description: Optional[str] = None,
+        unit_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        name = str(unit_name or "").strip()
+        if not name:
+            raise ValueError("Tên đơn vị tính không được để trống.")
+        desc = str(description).strip() if description is not None else None
+        with DatabaseTransaction() as conn:
+            cur = conn.cursor()
+            if unit_id is not None and str(unit_id).strip() != "":
+                uid = int(unit_id)
+                cur.execute(
+                    "SELECT unit_id FROM units WHERE LOWER(unit_name) = LOWER(?) AND unit_id != ?;",
+                    (name, uid),
+                )
+                if cur.fetchone():
+                    raise ValueError(f"Đơn vị tính '{name}' đã tồn tại.")
+                cur.execute(
+                    "UPDATE units SET unit_name = ?, description = ? WHERE unit_id = ?;",
+                    (name, desc, uid),
+                )
+                if cur.rowcount == 0:
+                    raise ValueError(f"Không tìm thấy unit_id = {uid}.")
+            else:
+                cur.execute("SELECT unit_id FROM units WHERE LOWER(unit_name) = LOWER(?);", (name,))
+                if cur.fetchone():
+                    raise ValueError(f"Đơn vị tính '{name}' đã tồn tại.")
+                cur.execute(
+                    "INSERT INTO units (unit_name, description) VALUES (?, ?);",
+                    (name, desc),
+                )
+                uid = int(cur.lastrowid)
+        return {"ok": True, "unit_id": uid, "unit_name": name, "description": desc}
+
+    def delete_unit(self, unit_id: int) -> Dict[str, Any]:
+        uid = int(unit_id)
+        ref = query_one("SELECT COUNT(*) AS cnt FROM food_items WHERE unit_id = ?;", (uid,))
+        if ref and int(ref["cnt"]) > 0:
+            raise ValueError(f"Không thể xóa vì đang có {ref['cnt']} lô thực phẩm sử dụng đơn vị này.")
+        with DatabaseTransaction() as conn:
+            cur = conn.cursor()
+            cur.execute("DELETE FROM units WHERE unit_id = ?;", (uid,))
+            if cur.rowcount == 0:
+                raise ValueError(f"Không tìm thấy unit_id = {uid}.")
+        return {"ok": True, "deleted_id": uid}
+
+    def save_location(
+        self,
+        area_type: str,
+        location_name: str,
+        description: Optional[str] = None,
+        location_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        area = str(area_type or "Trong tủ lạnh").strip()
+        name = str(location_name or "").strip()
+        if not name:
+            raise ValueError("Tên vị trí bảo quản không được để trống.")
+        desc = str(description).strip() if description is not None else None
+        with DatabaseTransaction() as conn:
+            cur = conn.cursor()
+            if location_id is not None and str(location_id).strip() != "":
+                lid = int(location_id)
+                cur.execute(
+                    "SELECT location_id FROM storage_locations WHERE LOWER(location_name) = LOWER(?) AND location_id != ?;",
+                    (name, lid),
+                )
+                if cur.fetchone():
+                    raise ValueError(f"Vị trí bảo quản '{name}' đã tồn tại.")
+                cur.execute(
+                    "UPDATE storage_locations SET area_type = ?, location_name = ?, description = ? WHERE location_id = ?;",
+                    (area, name, desc, lid),
+                )
+                if cur.rowcount == 0:
+                    raise ValueError(f"Không tìm thấy location_id = {lid}.")
+            else:
+                cur.execute(
+                    "SELECT location_id FROM storage_locations WHERE LOWER(location_name) = LOWER(?);",
+                    (name,),
+                )
+                if cur.fetchone():
+                    raise ValueError(f"Vị trí bảo quản '{name}' đã tồn tại.")
+                cur.execute(
+                    "INSERT INTO storage_locations (area_type, location_name, description) VALUES (?, ?, ?);",
+                    (area, name, desc),
+                )
+                lid = int(cur.lastrowid)
+        return {
+            "ok": True,
+            "location_id": lid,
+            "area_type": area,
+            "location_name": name,
+            "description": desc,
+        }
+
+    def delete_location(self, location_id: int) -> Dict[str, Any]:
+        lid = int(location_id)
+        ref = query_one("SELECT COUNT(*) AS cnt FROM food_items WHERE location_id = ?;", (lid,))
+        if ref and int(ref["cnt"]) > 0:
+            raise ValueError(f"Không thể xóa vì đang có {ref['cnt']} lô thực phẩm đang lưu ở vị trí này.")
+        with DatabaseTransaction() as conn:
+            cur = conn.cursor()
+            cur.execute("DELETE FROM storage_locations WHERE location_id = ?;", (lid,))
+            if cur.rowcount == 0:
+                raise ValueError(f"Không tìm thấy location_id = {lid}.")
+        return {"ok": True, "deleted_id": lid}

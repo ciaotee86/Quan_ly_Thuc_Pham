@@ -236,6 +236,9 @@ export function useDesktopServer() {
     (snap: ServerStatusSnapshot) => {
       setStatus(snap);
       setAlerts(snap.alerts_summary);
+      if (snap.runtime.db_healthy) {
+        setDbErrorMessage(null);
+      }
 
       const urgentCount =
         snap.alerts_summary.expired_items.length +
@@ -481,13 +484,40 @@ export function useDesktopServer() {
       }
       if (res.ok) {
         await refreshAllViews(false);
-      } else if (res.error.code === 'DB_ERROR') {
-        setDbErrorMessage(res.error.message);
+      } else {
+        if (res.error.code === 'DB_ERROR') {
+          setDbErrorMessage(res.error.message);
+        }
+        if (
+          res.error.code === 'TIMEOUT' ||
+          res.error.code === 'NETWORK_DROP' ||
+          res.error.code === 'SERVER_STOPPED' ||
+          res.error.code === 'DB_ERROR' ||
+          res.error.code === 'CONFLICT_STALE_STOCK'
+        ) {
+          pushToast('error', `Lỗi mạng / Server (${res.error.code})`, res.error.message);
+        }
       }
       return res;
     },
-    [node, refreshAllViews],
+    [node, refreshAllViews, pushToast],
   );
+
+  const reconnectClient = useCallback(async () => {
+    const ok = await node.reconnectToPythonServer();
+    if (ok) {
+      setDbErrorMessage(null);
+      await refreshAllViews(false);
+      pushToast('success', 'Đã kết nối lại với TCP Server (:8080)', 'Đồng bộ Realtime SSE đã hoạt động trở lại.');
+    } else {
+      pushToast(
+        'error',
+        'Không thể kết nối lại',
+        'Server Listener đang tạm dừng hoặc không phản hồi. Hãy kiểm tra Server Console (/server).',
+      );
+    }
+    return ok;
+  }, [node, refreshAllViews, pushToast]);
 
   // Specific domain actions
   const shiftDate = useCallback(
@@ -538,7 +568,7 @@ export function useDesktopServer() {
     void refreshAllViews(false);
     pushToast(
       next ? 'success' : 'error',
-      next ? 'Đã khôi phục kết nối CSDL MySQL giả lập' : 'Đã ngắt kết nối CSDL MySQL giả lập',
+      next ? 'Đã khôi phục kết nối CSDL SQLite 3NF' : 'Đã ngắt kết nối CSDL SQLite 3NF',
       next ? 'Các thao tác kho đã hoạt động trở lại.' : 'Mọi thao tác kho bị khóa để bảo vệ toàn vẹn dữ liệu.',
     );
   }, [node, status.runtime.db_healthy, refreshAllViews, pushToast]);
@@ -662,11 +692,27 @@ export function useDesktopServer() {
     [execDesktopAction],
   );
 
+  const createDatabaseSnapshot = useCallback(async () => {
+    const res = await node.createDatabaseSnapshot();
+    if (res.ok) {
+      pushToast(
+        'success',
+        'Đã tạo Snapshot CSDL SQLite (seed_backup.db)',
+        res.backup_path
+          ? `Lưu an toàn bằng SQLite Online Backup API tại: ${res.backup_path}`
+          : 'Bản sao lưu đã sẵn sàng cho tính năng Quick Reset 1 chạm.',
+      );
+    } else {
+      pushToast('error', 'Không thể tạo Snapshot CSDL', res.error || 'Vui lòng thử lại.');
+    }
+    return res;
+  }, [node, pushToast]);
+
   const resetDemoDatabase = useCallback(async () => {
     prevUrgentAlertCountRef.current = null;
     suppressDesktopPushRef.current = true;
     try {
-      node.resetDatabaseToSeed();
+      await node.resetDatabaseToSeedAsync();
     } finally {
       suppressDesktopPushRef.current = false;
     }
@@ -784,6 +830,7 @@ export function useDesktopServer() {
     setPendingLeaveTarget,
 
     refreshAllViews,
+    reconnectClient,
     execDesktopAction,
     shiftDate,
     triggerManualAlertScan,
@@ -804,6 +851,7 @@ export function useDesktopServer() {
     updateFood,
     cookRecipe,
     saveSystemConfig,
+    createDatabaseSnapshot,
     resetDemoDatabase,
     minimizeToTray,
     restoreFromTray,

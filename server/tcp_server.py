@@ -17,28 +17,60 @@ import importlib
 import inspect
 import json
 import logging
+import os
 import queue
+import re
+import select
 import socket
+import subprocess
 import sys
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 
-HOST = "0.0.0.0"
-PORT = 8080
+HOST = os.environ.get("HOST", "0.0.0.0")
+try:
+    PORT = int(os.environ.get("PORT", "8080"))
+except ValueError:
+    PORT = 8080
+_ACTIVE_PORT = PORT
 BACKLOG = 50
 RECV_SIZE = 4096
 MAX_HEADER_BYTES = 64 * 1024
 MAX_BODY_BYTES = 1024 * 1024
-CLIENT_TIMEOUT_SECONDS = 15
+CLIENT_TIMEOUT_SECONDS = 20
 SSE_HEARTBEAT_SECONDS = 15.0
 
 LOGGER = logging.getLogger("food_management.tcp_server")
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+_STATIC_ROOT_CANDIDATES = (
+    PROJECT_ROOT / "client",
+    PROJECT_ROOT / "uidukien",
+    PROJECT_ROOT / "TongHopvaTest" / "client",
+)
+_STATIC_CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".webmanifest": "application/manifest+json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".ico": "image/x-icon",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".txt": "text/plain; charset=utf-8",
+    ".apk": "application/vnd.android.package-archive",
+}
 
 
 class HttpRequestError(Exception):
@@ -53,29 +85,146 @@ class ServiceUnavailableError(Exception):
     """Raised when the core-services module is not ready."""
 
 
+def _local_timestamp() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _infer_device_name(query_device: str, user_agent: str, ip_address: str) -> str:
+    clean = query_device.strip()
+    if clean:
+        return clean
+    ua = (user_agent or "").lower()
+    if "iphone" in ua:
+        return "iPhone (Mobile LAN)"
+    if "ipad" in ua:
+        return "iPad (Mobile LAN)"
+    if "android" in ua:
+        return "Android (Mobile LAN)"
+    if "mobile" in ua:
+        return "Điện thoại (Mobile LAN)"
+    if ip_address in ("127.0.0.1", "::1"):
+        return "Trình duyệt Máy chủ (Localhost)"
+    return f"Thiết bị LAN ({ip_address})"
+
+
 class SseBroker:
-    """Thread-safe fan-out broker for Server-Sent Events (SSE) clients."""
+    """Thread-safe fan-out broker for Server-Sent Events (SSE) clients with live session tracking."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._subscribers: list[queue.Queue[tuple[str, dict[str, Any]]]] = []
+        self._subscribers: list[dict[str, Any]] = []
 
-    def subscribe(self) -> queue.Queue[tuple[str, dict[str, Any]]]:
+    def subscribe(
+        self,
+        *,
+        client_id: str = "",
+        device_name: str = "Web Client",
+        ip_address: str = "127.0.0.1",
+        role: str = "client",
+        client_sock: socket.socket | None = None,
+    ) -> tuple[queue.Queue[tuple[str, dict[str, Any]]], str]:
         sub_queue: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue(maxsize=128)
+        cid = client_id.strip() or f"sse-{uuid.uuid4().hex[:8]}"
+        now = _local_timestamp()
+        entry = {
+            "client_id": cid,
+            "device_name": device_name,
+            "ip_address": ip_address,
+            "role": role,
+            "connected_at": now,
+            "last_seen_at": now,
+            "status": "Connected",
+            "queue": sub_queue,
+            "sock": client_sock,
+        }
         with self._lock:
-            self._subscribers.append(sub_queue)
-        return sub_queue
+            self._subscribers.append(entry)
+        return sub_queue, cid
 
-    def unsubscribe(self, sub_queue: queue.Queue[tuple[str, dict[str, Any]]]) -> None:
+    def touch(self, sub_queue: queue.Queue[tuple[str, dict[str, Any]]]) -> None:
+        now = _local_timestamp()
         with self._lock:
-            if sub_queue in self._subscribers:
-                self._subscribers.remove(sub_queue)
+            for entry in self._subscribers:
+                if entry["queue"] is sub_queue:
+                    entry["last_seen_at"] = now
+                    break
+
+    def touch_by_ip(self, ip_address: str) -> None:
+        now = _local_timestamp()
+        with self._lock:
+            for entry in self._subscribers:
+                if entry["ip_address"] == ip_address and entry.get("role", "client") != "server":
+                    entry["last_seen_at"] = now
+
+    def unsubscribe(self, sub_queue: queue.Queue[tuple[str, dict[str, Any]]]) -> dict[str, Any] | None:
+        removed: dict[str, Any] | None = None
+        with self._lock:
+            remaining = []
+            for entry in self._subscribers:
+                if entry["queue"] is sub_queue:
+                    removed = entry
+                else:
+                    remaining.append(entry)
+            self._subscribers = remaining
+        return removed
+
+    def disconnect_client(self, client_id: str) -> dict[str, Any] | None:
+        target_socks: list[socket.socket] = []
+        removed_entry: dict[str, Any] | None = None
+        with self._lock:
+            remaining = []
+            for entry in self._subscribers:
+                if entry["client_id"] == client_id:
+                    removed_entry = entry
+                    if entry.get("sock") is not None:
+                        target_socks.append(entry["sock"])
+                else:
+                    remaining.append(entry)
+            self._subscribers = remaining
+        kick_frame = _format_sse_event(
+            "kicked",
+            {
+                "action": "kicked",
+                "client_id": client_id,
+                "message": "Phiên của bạn đã bị ngắt kết nối từ Server Console.",
+                "timestamp": _utc_timestamp(),
+            },
+        )
+        for s in target_socks:
+            try:
+                s.sendall(kick_frame)
+            except OSError:
+                pass
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                s.close()
+            except OSError:
+                pass
+        return removed_entry
+
+    def get_connected_clients(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [
+                {
+                    "client_id": e["client_id"],
+                    "device_name": e["device_name"],
+                    "ip_address": e["ip_address"],
+                    "connected_at": e["connected_at"],
+                    "last_seen_at": e["last_seen_at"],
+                    "status": e["status"],
+                }
+                for e in self._subscribers
+                if e.get("role", "client") != "server"
+            ]
 
     def publish(self, event_name: str, data: dict[str, Any]) -> int:
         with self._lock:
-            subscribers = list(self._subscribers)
+            queues = [e["queue"] for e in self._subscribers]
         delivered = 0
-        for sub_queue in subscribers:
+        for sub_queue in queues:
             try:
                 sub_queue.put_nowait((event_name, data))
                 delivered += 1
@@ -90,6 +239,205 @@ class SseBroker:
 
 
 SSE_BROKER = SseBroker()
+
+_RUNTIME_LOCK = threading.Lock()
+_VALID_FAULTS = {"NONE", "TIMEOUT", "NETWORK_DROP", "DB_ERROR", "CONFLICT_STALE_STOCK"}
+_RUNTIME_STATE: dict[str, Any] = {
+    "server_running": True,
+    "db_healthy": True,
+    "force_next_error": "NONE",
+}
+
+
+def _get_runtime_state() -> dict[str, Any]:
+    with _RUNTIME_LOCK:
+        return dict(_RUNTIME_STATE)
+
+
+def _update_runtime_state(patch: dict[str, Any]) -> dict[str, Any]:
+    with _RUNTIME_LOCK:
+        if "server_running" in patch:
+            _RUNTIME_STATE["server_running"] = bool(patch["server_running"])
+        if "db_healthy" in patch:
+            _RUNTIME_STATE["db_healthy"] = bool(patch["db_healthy"])
+        if "force_next_error" in patch:
+            mode = str(patch["force_next_error"]).strip().upper()
+            if mode not in _VALID_FAULTS:
+                raise HttpRequestError(f"Chế độ tiêm lỗi không hợp lệ: {mode}")
+            _RUNTIME_STATE["force_next_error"] = mode
+        return dict(_RUNTIME_STATE)
+
+
+def _maybe_inject_runtime_fault(
+    method: str,
+    path: str,
+    req_headers: dict[str, str],
+) -> tuple[int, dict[str, Any]] | None:
+    """Enforce Server Console pause, DB fault simulation, and one-shot fault injection for Clients."""
+    if req_headers.get("x-client-role", "").strip().lower() == "server":
+        return None
+    if path in (
+        "/api/status",
+        "/api/events",
+        "/api/system/runtime-control",
+        "/api/system/disconnect-client",
+    ):
+        return None
+
+    consumed_fault: str | None = None
+    with _RUNTIME_LOCK:
+        if not _RUNTIME_STATE["server_running"]:
+            return (
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {
+                    "error": "Desktop Server Listener đang tạm dừng từ Server Console. Vui lòng bật lại Server.",
+                    "code": "SERVER_STOPPED",
+                },
+            )
+        if not _RUNTIME_STATE["db_healthy"]:
+            return (
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {
+                    "error": "Mất kết nối CSDL SQLite (đang giả lập sự cố DB từ Server Console).",
+                    "code": "DB_ERROR",
+                },
+            )
+        fault = str(_RUNTIME_STATE["force_next_error"])
+        if fault != "NONE":
+            is_explicit_get = req_headers.get("x-explicit-action", "") == "1"
+            is_client_mutation = method == "POST"
+            applies = (
+                (fault == "CONFLICT_STALE_STOCK" and method == "POST" and path == "/api/food/use")
+                or (fault != "CONFLICT_STALE_STOCK" and (is_client_mutation or is_explicit_get))
+            )
+            if applies:
+                consumed_fault = fault
+                _RUNTIME_STATE["force_next_error"] = "NONE"
+
+    if consumed_fault is None:
+        return None
+
+    SSE_BROKER.publish(
+        "runtime_changed",
+        {
+            "action": "fault_triggered",
+            "fault": consumed_fault,
+            "path": path,
+            "runtime_control": _get_runtime_state(),
+            "timestamp": _utc_timestamp(),
+        },
+    )
+    if consumed_fault == "TIMEOUT":
+        time.sleep(1.5)
+        return (
+            HTTPStatus.GATEWAY_TIMEOUT,
+            {
+                "error": "Hết thời gian chờ phản hồi từ TCP Server (Request Timeout — Tiêm lỗi).",
+                "code": "TIMEOUT",
+            },
+        )
+    if consumed_fault == "NETWORK_DROP":
+        return (
+            HTTPStatus.BAD_GATEWAY,
+            {
+                "error": "Mất kết nối mạng LAN tới TCP Server giữa chừng (NETWORK_DROP — Tiêm lỗi).",
+                "code": "NETWORK_DROP",
+            },
+        )
+    if consumed_fault == "DB_ERROR":
+        return (
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            {
+                "error": "Lỗi truy vấn CSDL SQLite trên máy chủ (DB_ERROR — Tiêm lỗi).",
+                "code": "DB_ERROR",
+            },
+        )
+    if consumed_fault == "CONFLICT_STALE_STOCK":
+        return (
+            HTTPStatus.CONFLICT,
+            {
+                "error": "Xung đột tồn kho: Thiết bị khác vừa xuất dùng lô này trước yêu cầu của bạn (CONFLICT_STALE_STOCK).",
+                "code": "CONFLICT_STALE_STOCK",
+            },
+        )
+    return None
+
+
+def _find_static_root() -> Path | None:
+    """Find the first supported frontend folder containing index.html, independent of cwd."""
+    env_static = os.environ.get("FEFO_STATIC_ROOT", "").strip()
+    if env_static:
+        env_path = Path(env_static)
+        if env_path.is_dir() and (env_path / "index.html").is_file():
+            return env_path.resolve()
+    for candidate in _STATIC_ROOT_CANDIDATES:
+        if candidate.is_dir() and (candidate / "index.html").is_file():
+            return candidate.resolve()
+    return None
+
+
+def _serve_static(path: str) -> tuple[int, bytes, str]:
+    """Serve a file from the discovered frontend folder without path traversal."""
+    if path in ("/download/FEFO-Mobile.apk", "/app.apk", "/FEFO-Mobile.apk"):
+        env_apk = os.environ.get("FEFO_APK_PATH", "").strip()
+        apk_candidates = []
+        if env_apk:
+            apk_candidates.append(Path(env_apk))
+        apk_candidates.append(PROJECT_ROOT / "android-app" / "FEFO-Mobile.apk")
+        for cand in apk_candidates:
+            apk_path = cand.resolve()
+            if apk_path.is_file():
+                try:
+                    return HTTPStatus.OK, apk_path.read_bytes(), "application/vnd.android.package-archive"
+                except OSError:
+                    return HTTPStatus.INTERNAL_SERVER_ERROR, b"Could not read APK.", "text/plain; charset=utf-8"
+        return HTTPStatus.NOT_FOUND, b"APK not built yet.", "text/plain; charset=utf-8"
+
+    static_root = _find_static_root()
+    if static_root is None:
+        return (
+            HTTPStatus.NOT_FOUND,
+            b"Frontend not found. Expected client/, uidukien/, or TongHopvaTest/client/.",
+            "text/plain; charset=utf-8",
+        )
+
+    if path in ("/", "/client", "/web", "/server", "/admin"):
+        relative = "index.html"
+    elif path == "/mobile":
+        relative = "mobile/index.html"
+    else:
+        relative = unquote(path).lstrip("/").replace("\\", "/")
+    target = (static_root / relative).resolve()
+    try:
+        target.relative_to(static_root)
+    except ValueError:
+        return HTTPStatus.NOT_FOUND, b"Resource not found.", "text/plain; charset=utf-8"
+    if not target.is_file():
+        return HTTPStatus.NOT_FOUND, b"Resource not found.", "text/plain; charset=utf-8"
+    try:
+        content = target.read_bytes()
+    except OSError:
+        return HTTPStatus.INTERNAL_SERVER_ERROR, b"Could not read resource.", "text/plain; charset=utf-8"
+    content_type = _STATIC_CONTENT_TYPES.get(target.suffix.lower(), "application/octet-stream")
+    return HTTPStatus.OK, content, content_type
+
+
+def _static_response(status: int, body: bytes, content_type: str) -> bytes:
+    """Build one complete HTTP/1.1 response for a static frontend asset."""
+    reason = HTTPStatus(status).phrase if status in HTTPStatus._value2member_map_ else "Unknown"
+    response_headers = {
+        "Content-Type": content_type,
+        "Content-Length": str(len(body)),
+        "Connection": "close",
+        "Cache-Control": "no-cache",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if content_type == "application/vnd.android.package-archive":
+        response_headers["Content-Disposition"] = 'attachment; filename="FEFO-Mobile.apk"'
+    head = [f"HTTP/1.1 {status} {reason}\r\n"]
+    head.extend(f"{key}: {value}\r\n" for key, value in response_headers.items())
+    head.append("\r\n")
+    return "".join(head).encode("ascii") + body
 
 
 def _utc_timestamp() -> str:
@@ -115,7 +463,7 @@ def _json_response(
         "Connection": "close",
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type, Authorization, Cache-Control",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization, Cache-Control, X-Client-Role, X-Explicit-Action",
         "Access-Control-Max-Age": "86400",
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
@@ -133,9 +481,29 @@ def _format_sse_event(event_name: str, data: dict[str, Any]) -> bytes:
     return f"event: {event_name}\ndata: {encoded_data}\n\n".encode("utf-8")
 
 
-def _stream_sse(client_sock: socket.socket, client_address: tuple[str, int], request_id: str) -> None:
-    """Keep the TCP socket open and stream Server-Sent Events."""
-    sub_queue = SSE_BROKER.subscribe()
+def _stream_sse(
+    client_sock: socket.socket,
+    client_address: tuple[str, int],
+    request_id: str,
+    query: dict[str, str] | None = None,
+    req_headers: dict[str, str] | None = None,
+) -> None:
+    """Keep the TCP socket open, track the live client session, and stream SSE events."""
+    q = query or {}
+    hdrs = req_headers or {}
+    role = q.get("role", "client").strip().lower() or "client"
+    device_name = _infer_device_name(
+        q.get("device", ""),
+        hdrs.get("user-agent", ""),
+        client_address[0],
+    )
+    sub_queue, client_id = SSE_BROKER.subscribe(
+        client_id=q.get("client_id", ""),
+        device_name=device_name,
+        ip_address=client_address[0],
+        role=role,
+        client_sock=client_sock,
+    )
     try:
         client_sock.settimeout(None)
         headers = (
@@ -148,29 +516,80 @@ def _stream_sse(client_sock: socket.socket, client_address: tuple[str, int], req
             "\r\n"
         ).encode("ascii")
         client_sock.sendall(headers)
+        net_info = _get_network_info()
         client_sock.sendall(
             _format_sse_event(
                 "connected",
                 {
                     "ok": True,
                     "request_id": request_id,
+                    "client_id": client_id,
+                    "device_name": device_name,
+                    "ip_address": client_address[0],
+                    "role": role,
+                    "lan_ip": net_info["lan_ip"],
+                    "wifi_ssid": net_info["wifi_ssid"],
+                    "runtime_control": _get_runtime_state(),
+                    "connected_clients": SSE_BROKER.get_connected_clients(),
                     "timestamp": _utc_timestamp(),
                     "message": "SSE stream connected",
                 },
             )
         )
-        LOGGER.info("%s GET /api/events -> 200 SSE connected", client_address[0])
+        if role != "server":
+            SSE_BROKER.publish(
+                "clients_changed",
+                {
+                    "action": "client_connected",
+                    "client_id": client_id,
+                    "device_name": device_name,
+                    "ip_address": client_address[0],
+                    "connected_clients": SSE_BROKER.get_connected_clients(),
+                    "timestamp": _utc_timestamp(),
+                },
+            )
+        LOGGER.info("%s GET /api/events -> 200 SSE connected (%s, role=%s)", client_address[0], device_name, role)
 
+        last_heartbeat = time.monotonic()
         while True:
+            # Instant TCP FIN detection: check if peer closed the socket without waiting 15s
             try:
-                event_name, payload = sub_queue.get(timeout=SSE_HEARTBEAT_SECONDS)
+                if client_sock.fileno() < 0:
+                    break
+                readable, _, _ = select.select([client_sock], [], [], 0.0)
+                if readable:
+                    peek = client_sock.recv(1, socket.MSG_PEEK)
+                    if not peek:
+                        break
+            except (OSError, ValueError):
+                break
+
+            try:
+                event_name, payload = sub_queue.get(timeout=0.4)
+                SSE_BROKER.touch(sub_queue)
                 client_sock.sendall(_format_sse_event(event_name, payload))
+                last_heartbeat = time.monotonic()
             except queue.Empty:
-                client_sock.sendall(b": ping\n\n")
+                if time.monotonic() - last_heartbeat >= SSE_HEARTBEAT_SECONDS:
+                    SSE_BROKER.touch(sub_queue)
+                    client_sock.sendall(b": ping\n\n")
+                    last_heartbeat = time.monotonic()
     except OSError:
-        LOGGER.debug("SSE client disconnected: %s", client_address[0])
+        LOGGER.debug("SSE client disconnected: %s (%s)", client_address[0], device_name)
     finally:
-        SSE_BROKER.unsubscribe(sub_queue)
+        removed = SSE_BROKER.unsubscribe(sub_queue)
+        if role != "server" and removed is not None:
+            SSE_BROKER.publish(
+                "clients_changed",
+                {
+                    "action": "client_disconnected",
+                    "client_id": client_id,
+                    "device_name": device_name,
+                    "ip_address": client_address[0],
+                    "connected_clients": SSE_BROKER.get_connected_clients(),
+                    "timestamp": _utc_timestamp(),
+                },
+            )
 
 
 def _read_http_request(client_sock: socket.socket) -> tuple[str, str, dict[str, str], bytes]:
@@ -374,9 +793,23 @@ def _dispatch(method: str, path: str, query: dict[str, str], payload: dict[str, 
         "/api/audit-log": "GET",
         "/api/simulation/date": "POST",
         "/api/food/add": "POST",
+        "/api/food/update": "POST",
         "/api/food/use": "POST",
         "/api/food/adjust": "POST",
         "/api/food/delete": "POST",
+        "/api/catalogs/category/save": "POST",
+        "/api/catalogs/category/delete": "POST",
+        "/api/catalogs/unit/save": "POST",
+        "/api/catalogs/unit/delete": "POST",
+        "/api/catalogs/location/save": "POST",
+        "/api/catalogs/location/delete": "POST",
+        "/api/recipes/save": "POST",
+        "/api/recipes/delete": "POST",
+        "/api/system/config": "POST",
+        "/api/system/runtime-control": "POST",
+        "/api/system/disconnect-client": "POST",
+        "/api/system/snapshot": "POST",
+        "/api/system/reset": "POST",
     }
     expected_method = route_methods.get(path)
     if expected_method is None:
@@ -399,7 +832,31 @@ def _dispatch(method: str, path: str, query: dict[str, str], payload: dict[str, 
 
     if path == "/api/status":
         function = _find_service(services, ("get_status",))
-        return HTTPStatus.OK, _call_with_query(function, query)
+        status_data = _call_with_query(function, query)
+        if isinstance(status_data, dict):
+            net_info = _get_network_info()
+            lan_ip = net_info["lan_ip"]
+            base_url = _get_public_base_url(lan_ip, _ACTIVE_PORT)
+            is_cloud = bool(os.environ.get("RENDER") or os.environ.get("RENDER_EXTERNAL_URL"))
+            status_data = dict(status_data)
+            status_data.update(
+                {
+                    "port": _ACTIVE_PORT,
+                    "lan_ip": lan_ip,
+                    "wifi_ssid": net_info["wifi_ssid"],
+                    "cloud_hosted": is_cloud,
+                    "public_url": base_url,
+                    "server_time": _local_timestamp(),
+                    "server_url": f"{base_url}/server",
+                    "desktop_url": f"{base_url}/",
+                    "web_client_url": f"{base_url}/",
+                    "mobile_url": f"{base_url}/mobile/",
+                    "sse_subscribers": len(SSE_BROKER.get_connected_clients()),
+                    "connected_clients": SSE_BROKER.get_connected_clients(),
+                    "runtime_control": _get_runtime_state(),
+                }
+            )
+        return HTTPStatus.OK, status_data
 
     if path == "/api/catalogs":
         function = _find_service(services, ("get_catalogs", "get_metadata"))
@@ -462,6 +919,16 @@ def _dispatch(method: str, path: str, query: dict[str, str], payload: dict[str, 
         )
         return HTTPStatus.CREATED, result
 
+    if path == "/api/food/update":
+        function = _find_service(services, ("update_food_item", "update_food"))
+        norm_payload = _normalize_add_payload(payload)
+        result = _call_with_payload(function, norm_payload)
+        SSE_BROKER.publish(
+            "inventory_updated",
+            {"action": "food_updated", "timestamp": _utc_timestamp(), "data": result},
+        )
+        return HTTPStatus.OK, result
+
     if path == "/api/food/use":
         function = _find_service(services, ("use_food",))
         item_id = payload.get("item_id")
@@ -503,6 +970,132 @@ def _dispatch(method: str, path: str, query: dict[str, str], payload: dict[str, 
         )
         return HTTPStatus.OK, result
 
+    if path == "/api/catalogs/category/save":
+        function = _find_service(services, ("save_category",))
+        result = _call_with_payload(function, payload)
+        SSE_BROKER.publish(
+            "inventory_updated",
+            {"action": "catalog_updated", "timestamp": _utc_timestamp(), "data": result},
+        )
+        return HTTPStatus.OK, result
+
+    if path == "/api/catalogs/category/delete":
+        function = _find_service(services, ("delete_category",))
+        result = _call_with_payload(function, payload)
+        SSE_BROKER.publish(
+            "inventory_updated",
+            {"action": "catalog_updated", "timestamp": _utc_timestamp(), "data": result},
+        )
+        return HTTPStatus.OK, result
+
+    if path == "/api/catalogs/unit/save":
+        function = _find_service(services, ("save_unit",))
+        result = _call_with_payload(function, payload)
+        SSE_BROKER.publish(
+            "inventory_updated",
+            {"action": "catalog_updated", "timestamp": _utc_timestamp(), "data": result},
+        )
+        return HTTPStatus.OK, result
+
+    if path == "/api/catalogs/unit/delete":
+        function = _find_service(services, ("delete_unit",))
+        result = _call_with_payload(function, payload)
+        SSE_BROKER.publish(
+            "inventory_updated",
+            {"action": "catalog_updated", "timestamp": _utc_timestamp(), "data": result},
+        )
+        return HTTPStatus.OK, result
+
+    if path == "/api/catalogs/location/save":
+        function = _find_service(services, ("save_location",))
+        result = _call_with_payload(function, payload)
+        SSE_BROKER.publish(
+            "inventory_updated",
+            {"action": "catalog_updated", "timestamp": _utc_timestamp(), "data": result},
+        )
+        return HTTPStatus.OK, result
+
+    if path == "/api/catalogs/location/delete":
+        function = _find_service(services, ("delete_location",))
+        result = _call_with_payload(function, payload)
+        SSE_BROKER.publish(
+            "inventory_updated",
+            {"action": "catalog_updated", "timestamp": _utc_timestamp(), "data": result},
+        )
+        return HTTPStatus.OK, result
+
+    if path == "/api/recipes/save":
+        function = _find_service(services, ("save_recipe",))
+        result = _call_with_payload(function, payload)
+        SSE_BROKER.publish(
+            "inventory_updated",
+            {"action": "recipe_updated", "timestamp": _utc_timestamp(), "data": result},
+        )
+        return HTTPStatus.OK, result
+
+    if path == "/api/recipes/delete":
+        function = _find_service(services, ("delete_recipe",))
+        result = _call_with_payload(function, payload)
+        SSE_BROKER.publish(
+            "inventory_updated",
+            {"action": "recipe_updated", "timestamp": _utc_timestamp(), "data": result},
+        )
+        return HTTPStatus.OK, result
+
+    if path == "/api/system/config":
+        function = _find_service(services, ("update_system_config",))
+        result = function(payload)
+        SSE_BROKER.publish(
+            "inventory_updated",
+            {"action": "config_updated", "timestamp": _utc_timestamp(), "data": result},
+        )
+        return HTTPStatus.OK, result
+
+    if path == "/api/system/runtime-control":
+        next_state = _update_runtime_state(payload)
+        SSE_BROKER.publish(
+            "runtime_changed",
+            {
+                "action": "runtime_changed",
+                "runtime_control": next_state,
+                "timestamp": _utc_timestamp(),
+            },
+        )
+        return HTTPStatus.OK, {"ok": True, "runtime_control": next_state}
+
+    if path == "/api/system/disconnect-client":
+        cid = str(payload.get("client_id", "")).strip()
+        if not cid:
+            raise HttpRequestError("Thiếu trường client_id.")
+        removed = SSE_BROKER.disconnect_client(cid)
+        if removed is not None:
+            SSE_BROKER.publish(
+                "clients_changed",
+                {
+                    "action": "client_disconnected",
+                    "client_id": cid,
+                    "device_name": removed.get("device_name", "Client"),
+                    "ip_address": removed.get("ip_address", ""),
+                    "connected_clients": SSE_BROKER.get_connected_clients(),
+                    "timestamp": _utc_timestamp(),
+                },
+            )
+        return HTTPStatus.OK, {"ok": True, "client_id": cid, "disconnected": removed is not None}
+
+    if path == "/api/system/snapshot":
+        function = _find_service(services, ("create_snapshot",))
+        result = _call_with_payload(function, payload)
+        return HTTPStatus.OK, result
+
+    if path == "/api/system/reset":
+        function = _find_service(services, ("quick_reset",))
+        result = _call_with_payload(function, payload)
+        SSE_BROKER.publish(
+            "inventory_updated",
+            {"action": "system_reset", "timestamp": _utc_timestamp(), "data": result},
+        )
+        return HTTPStatus.OK, result
+
     return HTTPStatus.NOT_FOUND, {"error": "Không tìm thấy API.", "path": path}
 
 
@@ -517,28 +1110,51 @@ def _handle_client(client_sock: socket.socket, client_address: tuple[str, int]) 
         query = _unwrap_query(parse_qs(parsed_target.query, keep_blank_values=True))
 
         if method == "GET" and path == "/api/events":
-            _stream_sse(client_sock, client_address, request_id)
+            _stream_sse(client_sock, client_address, request_id, query=query, req_headers=_headers)
             return
 
-        if method == "OPTIONS":
-            status, result = HTTPStatus.NO_CONTENT, None
+        if not path.startswith("/api/"):
+            if method not in ("GET", "HEAD"):
+                response = _json_response(
+                    HTTPStatus.METHOD_NOT_ALLOWED,
+                    {"error": "Phương thức HTTP không được hỗ trợ cho tài nguyên tĩnh.", "request_id": request_id},
+                )
+            else:
+                static_status, static_body, content_type = _serve_static(path)
+                response = _static_response(
+                    int(static_status),
+                    b"" if method == "HEAD" else static_body,
+                    content_type,
+                )
+            LOGGER.info("%s %s %s -> static", client_address[0], method, path)
         else:
-            payload = _parse_json_body(body) if method == "POST" else {}
-            status, result = _dispatch(method, path, query, payload)
+            if method == "OPTIONS":
+                status, result = HTTPStatus.NO_CONTENT, None
+            elif method == "HEAD" and path == "/api/status":
+                status, result = HTTPStatus.OK, None
+            else:
+                if path != "/api/status":
+                    SSE_BROKER.touch_by_ip(client_address[0])
+                fault_hit = _maybe_inject_runtime_fault(method, path, _headers)
+                if fault_hit is not None:
+                    status, result = fault_hit
+                else:
+                    payload = _parse_json_body(body) if method == "POST" else {}
+                    status, result = _dispatch(method, path, query, payload)
 
-        response_payload = result
-        if status >= 400:
-            response_payload = {
-                "error": result.get("error", "Yêu cầu không thành công.")
-                if isinstance(result, dict)
-                else str(result),
-                "request_id": request_id,
-            }
-            if isinstance(result, dict):
-                response_payload.update({k: v for k, v in result.items() if k != "error"})
+            response_payload = result
+            if status >= 400:
+                response_payload = {
+                    "error": result.get("error", "Yêu cầu không thành công.")
+                    if isinstance(result, dict)
+                    else str(result),
+                    "request_id": request_id,
+                }
+                if isinstance(result, dict):
+                    response_payload.update({k: v for k, v in result.items() if k != "error"})
 
-        response = _json_response(int(status), response_payload)
-        LOGGER.info("%s %s %s -> %s", client_address[0], method, path, status)
+            response = _json_response(int(status), response_payload)
+            LOGGER.info("%s %s %s -> %s", client_address[0], method, path, status)
     except HttpRequestError as exc:
         response = _json_response(
             exc.status,
@@ -584,15 +1200,152 @@ def _handle_client(client_sock: socket.socket, client_address: tuple[str, int]) 
         client_sock.close()
 
 
+_NET_CACHE_LOCK = threading.Lock()
+_NET_CACHE: dict[str, Any] = {"lan_ip": "127.0.0.1", "wifi_ssid": "", "ts": 0.0}
+_NET_CACHE_TTL_SECONDS = 3.0
+
+
+def _detect_lan_ip() -> str:
+    """Detect current active LAN/Wi-Fi IPv4 address dynamically (updates when switching Wi-Fi)."""
+    for target_ip in ("8.8.8.8", "1.1.1.1", "192.168.1.1", "10.0.0.1"):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.settimeout(0.3)
+                probe.connect((target_ip, 80))
+                ip = str(probe.getsockname()[0])
+                if ip and not ip.startswith("127."):
+                    return ip
+        except OSError:
+            continue
+    try:
+        hostname = socket.gethostname()
+        _, _, ips = socket.gethostbyname_ex(hostname)
+        for ip in ips:
+            if ip.startswith(("192.168.", "10.", "172.")):
+                return ip
+    except OSError:
+        pass
+    return "127.0.0.1"
+
+
+def _get_public_base_url(lan_ip: str, port: int) -> str:
+    """Return Render.com HTTPS public URL when cloud-hosted, otherwise LAN http://<ip>:<port>."""
+    render_url = os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+    if render_url:
+        return render_url
+    render_host = os.environ.get("RENDER_EXTERNAL_HOSTNAME", "").strip()
+    if render_host:
+        return f"https://{render_host}"
+    return f"http://{lan_ip}:{port}"
+
+
+def _detect_wifi_ssid() -> str:
+    """Detect current connected Wi-Fi SSID on Windows (best-effort, fast)."""
+    if os.environ.get("RENDER") or os.environ.get("RENDER_EXTERNAL_URL"):
+        return "Render.com Cloud (HTTPS)"
+    if sys.platform != "win32":
+        return ""
+    try:
+        kwargs: dict[str, Any] = {
+            "capture_output": True,
+            "text": True,
+            "timeout": 1.2,
+            "encoding": "utf-8",
+            "errors": "ignore",
+        }
+        if hasattr(subprocess, "CREATE_NO_WINDOW"):
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        proc = subprocess.run(["netsh", "wlan", "show", "interfaces"], **kwargs)
+        if proc.returncode == 0 and proc.stdout:
+            for line in proc.stdout.splitlines():
+                m = re.match(r"^\s*SSID\s*:\s*(.+?)\s*$", line)
+                if m:
+                    ssid = m.group(1).strip()
+                    if ssid:
+                        return ssid
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
+def _get_network_info(force_refresh: bool = False) -> dict[str, str]:
+    """Return cached active LAN IP & Wi-Fi SSID (refreshes automatically every 3 seconds)."""
+    now = time.monotonic()
+    with _NET_CACHE_LOCK:
+        if not force_refresh and (now - _NET_CACHE["ts"]) < _NET_CACHE_TTL_SECONDS:
+            return {"lan_ip": str(_NET_CACHE["lan_ip"]), "wifi_ssid": str(_NET_CACHE["wifi_ssid"])}
+    lan_ip = _detect_lan_ip()
+    wifi_ssid = _detect_wifi_ssid()
+    with _NET_CACHE_LOCK:
+        _NET_CACHE["lan_ip"] = lan_ip
+        _NET_CACHE["wifi_ssid"] = wifi_ssid
+        _NET_CACHE["ts"] = now
+    return {"lan_ip": lan_ip, "wifi_ssid": wifi_ssid}
+
+
+def _network_watcher_loop(port: int) -> None:
+    """Watch active Wi-Fi / LAN IP changes every 4s and broadcast live SSE updates."""
+    last = _get_network_info(force_refresh=True)
+    while True:
+        time.sleep(4.0)
+        try:
+            current = _get_network_info(force_refresh=True)
+            if current["lan_ip"] != last["lan_ip"] or current["wifi_ssid"] != last["wifi_ssid"]:
+                last = current
+                lan_ip = current["lan_ip"]
+                SSE_BROKER.publish(
+                    "network_changed",
+                    {
+                        "action": "network_changed",
+                        "lan_ip": lan_ip,
+                        "wifi_ssid": current["wifi_ssid"],
+                        "port": port,
+                        "server_url": f"http://{lan_ip}:{port}/server",
+                        "web_client_url": f"http://{lan_ip}:{port}/",
+                        "mobile_url": f"http://{lan_ip}:{port}/mobile/",
+                        "timestamp": _utc_timestamp(),
+                    },
+                )
+                LOGGER.info(
+                    "Network changed -> LAN IP=%s, Wi-Fi=%s",
+                    lan_ip,
+                    current["wifi_ssid"] or "(LAN/Ethernet)",
+                )
+        except Exception:
+            LOGGER.debug("Network watcher poll skipped", exc_info=True)
+
+
 def serve_forever(host: str = HOST, port: int = PORT) -> None:
     """Bind the required TCP socket and serve each accepted client in a thread."""
+    global _ACTIVE_PORT
+    _ACTIVE_PORT = port
+    static_root = _find_static_root()
+    net_info = _get_network_info(force_refresh=True)
+    lan_ip = net_info["lan_ip"]
+    wifi_ssid = net_info["wifi_ssid"]
+    watcher = threading.Thread(
+        target=_network_watcher_loop,
+        args=(port,),
+        name="network-watcher",
+        daemon=True,
+    )
+    watcher.start()
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server_sock:
         server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server_sock.bind((host, port))
         server_sock.listen(BACKLOG)
         LOGGER.info("Food Management TCP server listening on %s:%s", host, port)
-        print(f"Máy chủ TCP đang lắng nghe tại {host}:{port}")
-        print("Nhấn Ctrl+C để dừng máy chủ.")
+        print("=" * 70)
+        print(f"  MAY CHU TCP SOCKET DANG LANG NGHE TAI {host}:{port}")
+        if wifi_ssid:
+            print(f"  - Mang Wi-Fi hien tai     : {wifi_ssid} ({lan_ip})")
+        print(f"  - Server Console (Admin)  : http://localhost:{port}/server")
+        print(f"  - Web Client (PC LAN)     : http://{lan_ip}:{port}/")
+        print(f"  - Mobile App/PWA (LAN)    : http://{lan_ip}:{port}/mobile/")
+        print(f"  - Realtime SSE Stream     : http://localhost:{port}/api/events")
+        print(f"  - Thu muc giao dien       : {static_root or '(Chua tim thay)'}")
+        print("  Nhan Ctrl+C de dung may chu.")
+        print("=" * 70)
         try:
             while True:
                 client_sock, client_address = server_sock.accept()

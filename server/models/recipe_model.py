@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, FrozenSet, List, Optional
 
-from server.database import query_all
+from server.database import DatabaseTransaction, query_all
 from server.models.catalog_model import CatalogModel
 from server.models.system_config_model import SystemConfigModel
 
@@ -355,3 +355,63 @@ class RecipeModel:
             reverse=True,
         )
         return results
+
+    def save_recipe(
+        self,
+        recipe_name: str,
+        required_ingredients: Any,
+        cooking_guide: str = "",
+        recipe_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Insert or update a standalone recipe row in SQLite (zero foreign keys)."""
+        name = str(recipe_name or "").strip()
+        if not name:
+            raise ValueError("Tên công thức món ăn không được để trống.")
+        tokens = self._parse_ingredients(required_ingredients)
+        if not tokens:
+            raise ValueError("Công thức cần ít nhất 1 nguyên liệu.")
+        ing_json = json.dumps(tokens, ensure_ascii=False)
+        guide = str(cooking_guide or "").strip() or "Chế biến theo khẩu vị gia đình."
+
+        with DatabaseTransaction() as conn:
+            cur = conn.cursor()
+            if recipe_id is not None and str(recipe_id).strip() != "":
+                rid = int(recipe_id)
+                cur.execute(
+                    "SELECT recipe_id FROM recipes WHERE LOWER(recipe_name) = LOWER(?) AND recipe_id != ?;",
+                    (name, rid),
+                )
+                if cur.fetchone():
+                    raise ValueError(f"Công thức '{name}' đã tồn tại.")
+                cur.execute(
+                    "UPDATE recipes SET recipe_name = ?, required_ingredients = ?, cooking_guide = ? WHERE recipe_id = ?;",
+                    (name, ing_json, guide, rid),
+                )
+                if cur.rowcount == 0:
+                    raise ValueError(f"Không tìm thấy recipe_id = {rid}.")
+            else:
+                cur.execute("SELECT recipe_id FROM recipes WHERE LOWER(recipe_name) = LOWER(?);", (name,))
+                if cur.fetchone():
+                    raise ValueError(f"Công thức '{name}' đã tồn tại.")
+                cur.execute(
+                    "INSERT INTO recipes (recipe_name, required_ingredients, cooking_guide) VALUES (?, ?, ?);",
+                    (name, ing_json, guide),
+                )
+                rid = int(cur.lastrowid)
+
+        return {
+            "ok": True,
+            "recipe_id": rid,
+            "recipe_name": name,
+            "required_ingredients": tokens,
+            "cooking_guide": guide,
+        }
+
+    def delete_recipe(self, recipe_id: int) -> Dict[str, Any]:
+        rid = int(recipe_id)
+        with DatabaseTransaction() as conn:
+            cur = conn.cursor()
+            cur.execute("DELETE FROM recipes WHERE recipe_id = ?;", (rid,))
+            if cur.rowcount == 0:
+                raise ValueError(f"Không tìm thấy recipe_id = {rid}.")
+        return {"ok": True, "deleted_id": rid}
