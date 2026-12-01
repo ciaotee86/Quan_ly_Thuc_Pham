@@ -748,7 +748,7 @@ export function useDesktopServer() {
     node.setMinimizedToTray(true);
     setTrayPopoverOpen(false);
     setServerFullyExited(true);
-    pushToast('warning', 'Đã dừng và thoát Desktop Server', 'Mọi phiên Mobile Client đã ngừng nhận phản hồi.');
+    pushToast('warning', 'Đã dừng và thoát Desktop Server', 'Mọi phiên Client (PC, Web & Mobile) đã ngừng nhận phản hồi.');
   }, [node, pushToast]);
 
   const reopenAfterExit = useCallback(() => {

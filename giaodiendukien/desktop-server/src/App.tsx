@@ -292,8 +292,14 @@ export function App() {
               ctrl.pushToast('info', 'Đã xóa Packet Trace Console');
             }}
             onKickClient={(clientId) => {
+              const target = ctrl.status.connected_clients.find((c) => c.client_id === clientId);
+              const deviceLabel = target?.device_name || clientId;
               ctrl.node.disconnectClient(clientId);
-              ctrl.pushToast('warning', 'Đã ngắt kết nối phiên Mobile Client');
+              ctrl.pushToast(
+                'warning',
+                `Đã ngắt kết nối "${deviceLabel}"`,
+                target?.ip_address ? `IP: ${target.ip_address} · Mã phiên: ${clientId}` : `Mã phiên: ${clientId}`,
+              );
             }}
             onSimulatePing={() => {
               void ctrl.simulateClientPing();
