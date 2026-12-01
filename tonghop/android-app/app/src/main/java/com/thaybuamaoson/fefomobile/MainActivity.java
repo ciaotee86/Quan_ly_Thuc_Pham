@@ -105,6 +105,8 @@ public class MainActivity extends AppCompatActivity {
     private ValueCallback<Uri[]> filePathCallback;
     private Uri pendingCameraPhotoUri;
     private ActivityResultLauncher<Intent> fileChooserLauncher;
+    private ActivityResultLauncher<Uri> takePictureLauncher;
+    private ActivityResultLauncher<String> cameraPermissionLauncher;
     private ActivityResultLauncher<String> notificationPermissionLauncher;
 
     public static String buildBaseUrl(String host, int port, String scheme) {
@@ -167,6 +169,35 @@ public class MainActivity extends AppCompatActivity {
                 }
         );
 
+        cameraPermissionLauncher = registerForActivityResult(
+                new ActivityResultContracts.RequestPermission(),
+                granted -> {
+                    if (granted) {
+                        launchNativeCameraCapture();
+                    } else {
+                        Toast.makeText(
+                                this,
+                                "Bạn cần cấp quyền Camera để chụp ảnh thực phẩm/hóa đơn.",
+                                Toast.LENGTH_LONG
+                        ).show();
+                        cancelPendingFileChooser();
+                    }
+                }
+        );
+
+        takePictureLauncher = registerForActivityResult(
+                new ActivityResultContracts.TakePicture(),
+                saved -> {
+                    if (filePathCallback == null) return;
+                    Uri[] results = (Boolean.TRUE.equals(saved) && pendingCameraPhotoUri != null)
+                            ? new Uri[]{pendingCameraPhotoUri}
+                            : null;
+                    filePathCallback.onReceiveValue(results);
+                    filePathCallback = null;
+                    pendingCameraPhotoUri = null;
+                }
+        );
+
         fileChooserLauncher = registerForActivityResult(
                 new ActivityResultContracts.StartActivityForResult(),
                 result -> {
@@ -193,6 +224,59 @@ public class MainActivity extends AppCompatActivity {
                     pendingCameraPhotoUri = null;
                 }
         );
+    }
+
+    private void cancelPendingFileChooser() {
+        if (filePathCallback != null) {
+            filePathCallback.onReceiveValue(null);
+            filePathCallback = null;
+        }
+        pendingCameraPhotoUri = null;
+    }
+
+    private void startCameraWithPermissionCheck() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED) {
+            launchNativeCameraCapture();
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA);
+        }
+    }
+
+    private void launchNativeCameraCapture() {
+        try {
+            File cameraDir = new File(getCacheDir(), "camera");
+            if (!cameraDir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                cameraDir.mkdirs();
+            }
+            String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+            File photoFile = File.createTempFile("fefo_scan_" + stamp + "_", ".jpg", cameraDir);
+            pendingCameraPhotoUri = FileProvider.getUriForFile(
+                    MainActivity.this,
+                    getPackageName() + ".fileprovider",
+                    photoFile
+            );
+            takePictureLauncher.launch(pendingCameraPhotoUri);
+        } catch (Exception e) {
+            Toast.makeText(
+                    this,
+                    "Không mở được Camera (" + e.getMessage() + "). Hãy thử chọn ảnh từ Thư viện.",
+                    Toast.LENGTH_LONG
+            ).show();
+            cancelPendingFileChooser();
+        }
+    }
+
+    private void launchGalleryPicker() {
+        try {
+            Intent contentIntent = new Intent(Intent.ACTION_GET_CONTENT);
+            contentIntent.addCategory(Intent.CATEGORY_OPENABLE);
+            contentIntent.setType("image/*");
+            fileChooserLauncher.launch(Intent.createChooser(contentIntent, "Chọn ảnh thực phẩm / hóa đơn"));
+        } catch (Exception e) {
+            cancelPendingFileChooser();
+        }
     }
 
     private void requestNotificationPermissionIfNeeded() {
@@ -287,49 +371,32 @@ public class MainActivity extends AppCompatActivity {
                     ValueCallback<Uri[]> callback,
                     FileChooserParams fileChooserParams
             ) {
-                if (filePathCallback != null) {
-                    filePathCallback.onReceiveValue(null);
-                }
+                cancelPendingFileChooser();
                 filePathCallback = callback;
 
-                List<Intent> cameraIntents = new ArrayList<>();
-                try {
-                    File cameraDir = new File(getCacheDir(), "camera");
-                    if (!cameraDir.exists()) {
-                        //noinspection ResultOfMethodCallIgnored
-                        cameraDir.mkdirs();
-                    }
-                    String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
-                    File photoFile = File.createTempFile("fefo_scan_" + stamp + "_", ".jpg", cameraDir);
-                    pendingCameraPhotoUri = FileProvider.getUriForFile(
-                            MainActivity.this,
-                            getPackageName() + ".fileprovider",
-                            photoFile
-                    );
-                    Intent captureIntent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
-                    captureIntent.putExtra(MediaStore.EXTRA_OUTPUT, pendingCameraPhotoUri);
-                    captureIntent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    cameraIntents.add(captureIntent);
-                } catch (Exception ignored) {
-                    pendingCameraPhotoUri = null;
-                }
-
-                Intent contentIntent = new Intent(Intent.ACTION_GET_CONTENT);
-                contentIntent.addCategory(Intent.CATEGORY_OPENABLE);
-                contentIntent.setType("image/*");
-
-                Intent chooserIntent = Intent.createChooser(contentIntent, "Chụp ảnh hoặc chọn ảnh thực phẩm / hóa đơn");
-                if (!cameraIntents.isEmpty()) {
-                    chooserIntent.putExtra(Intent.EXTRA_INITIAL_INTENTS, cameraIntents.toArray(new Intent[0]));
-                }
-
-                try {
-                    fileChooserLauncher.launch(chooserIntent);
+                boolean wantsDirectCamera = fileChooserParams != null && fileChooserParams.isCaptureEnabled();
+                if (wantsDirectCamera) {
+                    startCameraWithPermissionCheck();
                     return true;
-                } catch (Exception e) {
-                    filePathCallback = null;
-                    return false;
                 }
+
+                String[] options = new String[]{
+                        "Chụp ảnh bằng Camera",
+                        "Chọn ảnh từ Thư viện"
+                };
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Chọn nguồn ảnh")
+                        .setItems(options, (dialog, which) -> {
+                            if (which == 0) {
+                                startCameraWithPermissionCheck();
+                            } else {
+                                launchGalleryPicker();
+                            }
+                        })
+                        .setOnCancelListener(dialog -> cancelPendingFileChooser())
+                        .setNegativeButton("Hủy", (dialog, which) -> cancelPendingFileChooser())
+                        .show();
+                return true;
             }
         });
     }

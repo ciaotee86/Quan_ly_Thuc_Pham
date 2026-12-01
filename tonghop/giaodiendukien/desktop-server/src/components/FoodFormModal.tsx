@@ -90,12 +90,10 @@ export function FoodFormModal({
   const [adjustmentReason, setAdjustmentReason] = useState('');
 
   const [aiPanelOpen, setAiPanelOpen] = useState(initialOpenAi);
-  const [selectedPresetId, setSelectedPresetId] = useState(aiPresets[0]?.preset_id ?? '');
   const [uploadedFileName, setUploadedFileName] = useState<string>('');
   const [uploadedBase64, setUploadedBase64] = useState<string>('');
   const [uploadedMimeType, setUploadedMimeType] = useState<string>('image/jpeg');
   const [uploadedPreviewUrl, setUploadedPreviewUrl] = useState<string | null>(null);
-  const [simulateBlur, setSimulateBlur] = useState(false);
   const [aiScanning, setAiScanning] = useState(false);
   const [aiResult, setAiResult] = useState<AiScanResult | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -134,9 +132,7 @@ export function FoodFormModal({
     setUploadedFileName('');
     setUploadedBase64('');
     setUploadedPreviewUrl(null);
-    setSimulateBlur(false);
     setAiPanelOpen(Boolean(initialOpenAi));
-    setSelectedPresetId(aiPresets[0]?.preset_id ?? '');
 
     if (mode === 'edit' && lot) {
       setFoodCode(lot.food_code);
@@ -211,16 +207,18 @@ export function FoodFormModal({
   };
 
   const handleRunAiScan = async () => {
+    if (!uploadedBase64) {
+      setAiError('Vui lòng chọn 1 ảnh bao bì thực phẩm hoặc hóa đơn trước khi quét.');
+      return;
+    }
     setAiScanning(true);
     setAiError(null);
     setAiResult(null);
 
     const res = await node.executeDesktopAction('SCAN_FOOD_IMAGE', {
-      preset_id: uploadedFileName ? undefined : selectedPresetId || undefined,
-      file_name: uploadedFileName || undefined,
-      image_base64: uploadedFileName && uploadedBase64 ? uploadedBase64 : undefined,
+      file_name: uploadedFileName || 'photo.jpg',
+      image_base64: uploadedBase64,
       image_mime_type: uploadedMimeType,
-      simulated_blur: simulateBlur,
     });
 
     setAiScanning(false);
@@ -360,7 +358,7 @@ export function FoodFormModal({
       >
         <div className="modal-header">
           <div>
-            <span className="t-micro">DSK-M01 · BIỂU MẪU 12 TRƯỜNG (IN01–IN12)</span>
+            <span className="t-micro">HỒ SƠ THỰC PHẨM &amp; LÔ HÀNG</span>
             <h2 id="dsk-m01-title" className="t-panel-title">
               {mode === 'edit' && lot ? `Chỉnh sửa: ${lot.food_name} (${lot.item_code})` : 'Thêm Thực phẩm & Lô hàng Mới'}
             </h2>
@@ -377,98 +375,70 @@ export function FoodFormModal({
 
         <form onSubmit={(e) => void handleSubmit(e)}>
           <div className="modal-body modal-body-scroll" ref={modalBodyRef}>
-            {/* Simulated AI Vision Assistant Strip */}
+            {/* Gemini AI Vision Assistant Strip */}
             {mode === 'create' ? (
               <section className="ai-assistant-box" aria-label="Trợ lý quét nhãn AI Vision">
                 <div className="ai-assistant-header">
                   <div className="inline-icon-text">
                     <Sparkles size={15} className="text-accent" />
-                    <strong>Trợ lý AI Vision Scan (FR-03 — Gemini Vision / Quét nhãn & Hóa đơn)</strong>
+                    <strong>Quét nhãn thực phẩm &amp; Hóa đơn bằng AI Vision</strong>
                   </div>
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
                     onClick={() => setAiPanelOpen((v) => !v)}
                   >
-                    {aiPanelOpen ? 'Thu gọn' : 'Mở quét AI'}
+                    {aiPanelOpen ? 'Thu gọn' : 'Mở quét ảnh AI'}
                   </button>
                 </div>
 
                 {aiPanelOpen ? (
                   <div className="ai-assistant-body">
-                    <div className="ai-controls-row">
-                      <div className="form-field" style={{ flex: 2 }}>
-                        <label htmlFor="ai-preset-select">Chọn ảnh mẫu (Nhãn / Hóa đơn)</label>
-                        <select
-                          id="ai-preset-select"
-                          value={selectedPresetId}
-                          onChange={(e) => {
-                            setSelectedPresetId(e.target.value);
-                            setUploadedFileName('');
-                            setUploadedBase64('');
-                            setUploadedPreviewUrl(null);
-                          }}
-                          data-testid="dsk-m01-ai-preset-select"
-                        >
-                          {aiPresets.map((preset) => (
-                            <option key={preset.preset_id} value={preset.preset_id}>
-                              {preset.label} ({preset.preview_badge})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div className="form-field" style={{ flex: 1 }}>
-                        <label htmlFor="ai-file-upload">Hoặc tải ảnh từ máy</label>
-                        <label className="btn btn-secondary file-upload-label" htmlFor="ai-file-upload">
-                          <Upload size={14} />
-                          <span>{uploadedFileName ? uploadedFileName.slice(0, 16) : 'Chọn ảnh…'}</span>
-                        </label>
-                        <input
-                          id="ai-file-upload"
-                          type="file"
-                          accept="image/*"
-                          className="sr-only"
-                          onChange={(e) => handleImageUpload(e, 'ai')}
-                          data-testid="dsk-m01-ai-file-input"
-                        />
-                      </div>
-
-                      <div className="ai-action-col">
-                        <label className="checkbox-inline">
-                          <input
-                            type="checkbox"
-                            checked={simulateBlur}
-                            onChange={(e) => setSimulateBlur(e.target.checked)}
-                          />
-                          <span>Giả lập ảnh mờ</span>
-                        </label>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-fixed-lg"
-                          disabled={aiScanning}
-                          onClick={() => void handleRunAiScan()}
-                          data-testid="dsk-m01-ai-scan-btn"
-                        >
-                          {aiScanning ? (
-                            <>
-                              <span className="btn-spinner" aria-hidden="true" />
-                              <span>Đang quét AI…</span>
-                            </>
-                          ) : (
-                            <>
-                              <Camera size={14} />
-                              <span>Nhận diện AI & Điền</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
+                    <div className="ai-dropzone-row">
+                      <label className="ai-dropzone-picker" htmlFor="ai-file-upload">
+                        <Upload size={16} className="text-accent" />
+                        <div>
+                          <div style={{ fontWeight: 600, fontSize: 13 }}>
+                            {uploadedFileName ? uploadedFileName : 'Chọn ảnh bao bì, hạn sử dụng hoặc hóa đơn…'}
+                          </div>
+                          <div className="t-micro">
+                            AI tự động đọc tên món, thương hiệu, số lượng, hạn dùng và gợi ý ngăn bảo quản
+                          </div>
+                        </div>
+                      </label>
+                      <input
+                        id="ai-file-upload"
+                        type="file"
+                        accept="image/*"
+                        className="sr-only"
+                        onChange={(e) => void handleImageUpload(e, 'ai')}
+                        data-testid="dsk-m01-ai-file-input"
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-fixed-lg"
+                        disabled={aiScanning || !uploadedBase64}
+                        onClick={() => void handleRunAiScan()}
+                        data-testid="dsk-m01-ai-scan-btn"
+                      >
+                        {aiScanning ? (
+                          <>
+                            <span className="btn-spinner" aria-hidden="true" />
+                            <span>Đang phân tích AI…</span>
+                          </>
+                        ) : (
+                          <>
+                            <Camera size={14} />
+                            <span>Quét AI &amp; Điền tự động</span>
+                          </>
+                        )}
+                      </button>
                     </div>
 
                     {uploadedPreviewUrl ? (
                       <div className="ai-upload-preview">
                         <img src={uploadedPreviewUrl} alt="Ảnh nhãn đã tải" />
-                        <span className="t-meta">Ảnh cục bộ: {uploadedFileName}</span>
+                        <span className="t-meta">Ảnh đã chọn: {uploadedFileName}</span>
                       </div>
                     ) : null}
 
@@ -571,7 +541,7 @@ export function FoodFormModal({
                 <div className="form-row-2">
                   <div className="form-field">
                     <label htmlFor="m01-food-code">
-                      Mã thực phẩm (IN01) <span className="req">*</span>
+                      Mã thực phẩm <span className="req">*</span>
                     </label>
                     <input
                       id="m01-food-code"

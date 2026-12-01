@@ -123,7 +123,7 @@ export function HomeFefoScreen({
               <div className="t-micro" style={{ color: 'inherit', marginTop: 2 }}>
                 {expiredCount > 0 && expiringSoonCount > 0
                   ? `Kèm ${expiringSoonCount} món cận hạn — chạm để xử lý ngay`
-                  : 'Chạm để mở Trung tâm Cảnh báo MOB-05'}
+                  : 'Chạm để xem chi tiết cảnh báo'}
               </div>
             </div>
           </div>
