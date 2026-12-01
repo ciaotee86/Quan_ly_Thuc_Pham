@@ -9,6 +9,7 @@ import {
   formatSignedQuantity,
   getTransactionBadgeClass,
 } from '../domain/pantry-formatters';
+import { PaginationBar, usePagination } from '../components/PaginationBar';
 
 interface AuditLogScreenProps {
   auditLogs: GetAuditLogsResult | null;
@@ -28,6 +29,7 @@ export function AuditLogScreen({
   onSelectTransactionItem,
 }: AuditLogScreenProps) {
   const rows = auditLogs?.transactions ?? [];
+  const auditPagination = usePagination(rows, 10);
   const summary = auditLogs?.summary;
 
   return (
@@ -162,6 +164,7 @@ export function AuditLogScreen({
             <p>Chưa có bản ghi giao dịch nào khớp bộ lọc thời gian và tiêu chí tìm kiếm.</p>
           </div>
         ) : (
+          <>
           <div className="table-scroll-x">
             <table className="table-dense">
               <thead>
@@ -178,7 +181,7 @@ export function AuditLogScreen({
                 </tr>
               </thead>
               <tbody>
-                {rows.map((tx) => (
+                {auditPagination.pagedItems.map((tx) => (
                   <tr
                     key={tx.transaction_id}
                     tabIndex={0}
@@ -233,6 +236,16 @@ export function AuditLogScreen({
               </tbody>
             </table>
           </div>
+          <PaginationBar
+            page={auditPagination.page}
+            totalPages={auditPagination.totalPages}
+            totalItems={auditPagination.totalItems}
+            startIndex={auditPagination.startIndex}
+            endIndex={auditPagination.endIndex}
+            onPageChange={auditPagination.setPage}
+            itemLabel="giao dịch"
+          />
+          </>
         )}
       </section>
     </div>

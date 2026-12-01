@@ -27,6 +27,7 @@ import {
   formatQuantity,
   getPriorityBadgeClass,
 } from '../domain/pantry-formatters';
+import { PaginationBar, usePagination } from '../components/PaginationBar';
 
 interface FefoRecipesScreenProps {
   fefo: FefoListResult | null;
@@ -75,6 +76,7 @@ export function FefoRecipesScreen({
   const [aiModelLabel, setAiModelLabel] = useState<string>('');
 
   const items = fefo?.items ?? [];
+  const fefoPagination = usePagination(items, 8);
   const lotsById = new Map(allLots.map((l) => [l.item_id, l]));
   const availableLocations =
     filter.area_type === 'all'
@@ -317,6 +319,7 @@ export function FefoRecipesScreen({
               Không có lô thực phẩm nào đủ điều kiện FEFO khớp bộ lọc hiện tại.
             </div>
           ) : (
+            <>
             <div className="table-scroll-x">
               <table className="table-dense">
                 <thead>
@@ -331,7 +334,7 @@ export function FefoRecipesScreen({
                   </tr>
                 </thead>
                 <tbody>
-                  {items.map((item) => {
+                  {fefoPagination.pagedItems.map((item) => {
                     const lot = lotsById.get(item.item_id);
                     return (
                       <tr key={item.item_id} data-testid={`dsk-fefo-row-${item.item_id}`}>
@@ -417,6 +420,16 @@ export function FefoRecipesScreen({
                 </tbody>
               </table>
             </div>
+            <PaginationBar
+              page={fefoPagination.page}
+              totalPages={fefoPagination.totalPages}
+              totalItems={fefoPagination.totalItems}
+              startIndex={fefoPagination.startIndex}
+              endIndex={fefoPagination.endIndex}
+              onPageChange={fefoPagination.setPage}
+              itemLabel="lô thực phẩm"
+            />
+            </>
           )}
         </section>
 

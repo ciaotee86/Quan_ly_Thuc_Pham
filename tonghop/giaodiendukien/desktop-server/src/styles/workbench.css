@@ -509,7 +509,9 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: var(--sp-4);
+  width: 100%;
   max-width: 1480px;
+  min-width: 0;
   margin: 0 auto;
 }
 
@@ -1241,9 +1243,14 @@ kbd {
 
 .filter-bar-grid {
   display: grid;
-  grid-template-columns: minmax(210px, 1.4fr) repeat(4, minmax(135px, 1fr)) auto;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: var(--sp-2);
   align-items: end;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  padding: var(--sp-3) var(--sp-4);
+  box-sizing: border-box;
 }
 
 .filter-group {
@@ -1251,16 +1258,28 @@ kbd {
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  max-width: 100%;
+}
+
+.filter-group input,
+.filter-group select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .filter-group label {
   font-size: var(--text-xs);
   font-weight: var(--weight-semibold);
   color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .filter-keyword {
-  min-width: 180px;
+  min-width: 0;
 }
 
 .search-input-wrap {
@@ -2550,6 +2569,8 @@ kbd {
 
 /* ── 15. PREMIUM POLISH & AI VISION DROPZONE ── */
 .hairline-card {
+  min-width: 0;
+  max-width: 100%;
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-xs);
   border-color: rgba(203, 213, 225, 0.72);
@@ -2637,4 +2658,32 @@ kbd {
     background: var(--bg-surface) !important;
     padding: 0 !important;
   }
+}
+
+.pagination-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.pagination-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pagination-pages {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pagination-ellipsis {
+  padding: 0 6px;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
 }

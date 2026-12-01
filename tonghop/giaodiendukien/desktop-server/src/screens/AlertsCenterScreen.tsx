@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { AlertsSummary, FoodLotView } from '@food-mgmt/shared-sim';
 import type { AlertsTabId } from '../state/useDesktopServer';
+import { PaginationBar, usePagination } from '../components/PaginationBar';
 import {
   copyTextToClipboard,
   formatDaysRemainingLabel,
@@ -104,6 +105,9 @@ export function AlertsCenterScreen({
   const [scanning, setScanning] = useState(false);
 
   const lotsById = useMemo(() => new Map(allLots.map((l) => [l.item_id, l])), [allLots]);
+  const expiredPagination = usePagination(alerts.expired_items, 8);
+  const expiringPagination = usePagination(alerts.expiring_soon_items, 8);
+  const lowStockPagination = usePagination(alerts.low_stock_items, 8);
 
   // Aggregate shopping list by Food (food_id) and classify into 3 supermarket aisles
   const shoppingList = useMemo<ShoppingGroup[]>(() => {
@@ -312,6 +316,7 @@ export function AlertsCenterScreen({
             {alerts.expired_items.length === 0 ? (
               <div className="empty-well">Không có thực phẩm nào đã quá hạn sử dụng.</div>
             ) : (
+              <>
               <table className="table-dense">
                 <thead>
                   <tr>
@@ -324,7 +329,7 @@ export function AlertsCenterScreen({
                   </tr>
                 </thead>
                 <tbody>
-                  {alerts.expired_items.map((item) => {
+                  {expiredPagination.pagedItems.map((item) => {
                     const lot = lotsById.get(item.item_id);
                     return (
                       <tr key={item.item_id} className="row-expired-tint">
@@ -376,6 +381,16 @@ export function AlertsCenterScreen({
                   })}
                 </tbody>
               </table>
+              <PaginationBar
+                page={expiredPagination.page}
+                totalPages={expiredPagination.totalPages}
+                totalItems={expiredPagination.totalItems}
+                startIndex={expiredPagination.startIndex}
+                endIndex={expiredPagination.endIndex}
+                onPageChange={expiredPagination.setPage}
+                itemLabel="lô quá hạn"
+              />
+            </>
             )}
           </section>
 
@@ -393,6 +408,7 @@ export function AlertsCenterScreen({
             {alerts.expiring_soon_items.length === 0 ? (
               <div className="empty-well">Không có thực phẩm nào trong ngưỡng cận hạn.</div>
             ) : (
+              <>
               <table className="table-dense">
                 <thead>
                   <tr>
@@ -405,7 +421,7 @@ export function AlertsCenterScreen({
                   </tr>
                 </thead>
                 <tbody>
-                  {alerts.expiring_soon_items.map((item) => {
+                  {expiringPagination.pagedItems.map((item) => {
                     const lot = lotsById.get(item.item_id);
                     return (
                       <tr key={item.item_id}>
@@ -467,6 +483,16 @@ export function AlertsCenterScreen({
                   })}
                 </tbody>
               </table>
+              <PaginationBar
+                page={expiringPagination.page}
+                totalPages={expiringPagination.totalPages}
+                totalItems={expiringPagination.totalItems}
+                startIndex={expiringPagination.startIndex}
+                endIndex={expiringPagination.endIndex}
+                onPageChange={expiringPagination.setPage}
+                itemLabel="lô sắp hết hạn"
+              />
+            </>
             )}
           </section>
         </div>
@@ -495,6 +521,7 @@ export function AlertsCenterScreen({
             {alerts.low_stock_items.length === 0 ? (
               <div className="empty-well">Không có mặt hàng nào dưới ngưỡng tồn tối thiểu.</div>
             ) : (
+              <>
               <table className="table-dense">
                 <thead>
                   <tr>
@@ -506,7 +533,7 @@ export function AlertsCenterScreen({
                   </tr>
                 </thead>
                 <tbody>
-                  {alerts.low_stock_items.map((item) => {
+                  {lowStockPagination.pagedItems.map((item) => {
                     const lot = lotsById.get(item.item_id);
                     return (
                       <tr key={item.item_id}>
@@ -554,6 +581,16 @@ export function AlertsCenterScreen({
                   })}
                 </tbody>
               </table>
+              <PaginationBar
+                page={lowStockPagination.page}
+                totalPages={lowStockPagination.totalPages}
+                totalItems={lowStockPagination.totalItems}
+                startIndex={lowStockPagination.startIndex}
+                endIndex={lowStockPagination.endIndex}
+                onPageChange={lowStockPagination.setPage}
+                itemLabel="lô thiếu hụt"
+              />
+            </>
             )}
           </section>
 

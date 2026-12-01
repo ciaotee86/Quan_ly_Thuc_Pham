@@ -53,6 +53,7 @@ export function FoodDetailDrawer({
   const item = detail?.item ?? null;
   const transactions = detail?.transactions ?? [];
   const isCancelled = item?.status === 'Đã hủy';
+  const isOutOfStock = Boolean(item && (item.status === 'Đã hết' || item.current_quantity <= 0));
 
   return (
     <aside
@@ -260,7 +261,7 @@ export function FoodDetailDrawer({
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            disabled={!dbHealthy || isCancelled || item.current_quantity <= 0}
+            disabled={!dbHealthy || isCancelled || isOutOfStock}
             onClick={onUseFood}
             data-testid="dsk-drawer-use"
           >
@@ -275,14 +276,20 @@ export function FoodDetailDrawer({
             data-testid="dsk-drawer-restock"
           >
             <RefreshCw size={14} />
-            <span>Nhập / Kiểm kê</span>
+            <span>{isOutOfStock ? 'Nhập thêm' : 'Nhập / Kiểm kê'}</span>
           </button>
           <button
             type="button"
             className="btn btn-secondary btn-sm"
-            disabled={!dbHealthy || isCancelled}
+            disabled={!dbHealthy || isCancelled || isOutOfStock}
             onClick={onEdit}
-            title={isCancelled ? 'Không thể sửa lô đã thanh lý (Đã hủy)' : 'Sửa hồ sơ (DSK-M01)'}
+            title={
+              isCancelled
+                ? 'Không thể sửa lô đã thanh lý (Đã hủy)'
+                : isOutOfStock
+                  ? 'Lô đã hết — chỉ có thể nhập thêm'
+                  : 'Sửa hồ sơ (DSK-M01)'
+            }
             data-testid="dsk-drawer-edit"
           >
             <Edit3 size={14} />
@@ -291,7 +298,7 @@ export function FoodDetailDrawer({
           <button
             type="button"
             className="btn btn-danger btn-sm"
-            disabled={!dbHealthy || isCancelled}
+            disabled={!dbHealthy || isCancelled || isOutOfStock}
             onClick={onLiquidate}
             data-testid="dsk-drawer-delete"
           >

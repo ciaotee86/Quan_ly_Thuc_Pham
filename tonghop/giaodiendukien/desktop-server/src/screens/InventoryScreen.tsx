@@ -30,6 +30,7 @@ import type {
   SystemConfig,
 } from '@food-mgmt/shared-sim';
 import type { InventoryActionMode } from '../state/useDesktopServer';
+import { PaginationBar, usePagination } from '../components/PaginationBar';
 import {
   formatDaysRemainingLabel,
   formatQuantity,
@@ -86,6 +87,7 @@ export function InventoryScreen({
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
   const items = inventory?.items ?? [];
+  const invPagination = usePagination(items, 10);
   const locationsForFilter =
     filter.area_type && filter.area_type !== 'all'
       ? catalogs.storage_locations.filter((l) => l.area_type === filter.area_type)
@@ -365,6 +367,7 @@ export function InventoryScreen({
             </button>
           </div>
         ) : (
+          <>
           <div className="table-scroll-x">
             <table
               className="table-dense"
@@ -421,9 +424,10 @@ export function InventoryScreen({
                 </tr>
               </thead>
               <tbody>
-                {items.map((lot) => {
+                {invPagination.pagedItems.map((lot) => {
                   const isSelected = selectedItemId === lot.item_id;
                   const isCancelled = lot.status === 'Đã hủy';
+                  const isOutOfStock = lot.status === 'Đã hết' || lot.current_quantity <= 0;
                   return (
                     <tr
                       key={lot.item_id}
@@ -514,18 +518,24 @@ export function InventoryScreen({
                             className="btn btn-secondary btn-sm"
                             disabled={!dbHealthy || isCancelled}
                             onClick={() =>
-                              onOpenActionModal(lot, lot.current_quantity > 0 ? 'use' : 'restock')
+                              onOpenActionModal(lot, !isOutOfStock ? 'use' : 'restock')
                             }
                             data-testid={`dsk-inv-act-use-${lot.item_id}`}
                           >
-                            {lot.current_quantity > 0 ? 'Dùng/Kho' : 'Nhập thêm'}
+                            {!isOutOfStock ? 'Dùng/Kho' : 'Nhập thêm'}
                           </button>
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
-                            disabled={!dbHealthy || isCancelled}
+                            disabled={!dbHealthy || isCancelled || isOutOfStock}
                             onClick={() => onOpenEditFood(lot)}
-                            title={isCancelled ? 'Không thể sửa lô đã thanh lý (Đã hủy)' : 'Sửa hồ sơ (DSK-M01)'}
+                            title={
+                              isCancelled
+                                ? 'Không thể sửa lô đã thanh lý (Đã hủy)'
+                                : isOutOfStock
+                                  ? 'Lô đã hết — chỉ có thể nhập thêm'
+                                  : 'Sửa hồ sơ (DSK-M01)'
+                            }
                             data-testid={`dsk-inv-act-edit-${lot.item_id}`}
                           >
                             <Edit3 size={12} />
@@ -533,9 +543,13 @@ export function InventoryScreen({
                           <button
                             type="button"
                             className="btn btn-danger btn-sm"
-                            disabled={!dbHealthy || isCancelled}
+                            disabled={!dbHealthy || isCancelled || isOutOfStock}
                             onClick={() => onOpenLiquidate(lot)}
-                            title="Thanh lý / Xóa mềm (DSK-M04)"
+                            title={
+                              isOutOfStock
+                                ? 'Lô đã hết — chỉ có thể nhập thêm'
+                                : 'Thanh lý / Xóa mềm (DSK-M04)'
+                            }
                             data-testid={`dsk-inv-act-delete-${lot.item_id}`}
                           >
                             <Trash2 size={12} />
@@ -548,6 +562,16 @@ export function InventoryScreen({
               </tbody>
             </table>
           </div>
+          <PaginationBar
+            page={invPagination.page}
+            totalPages={invPagination.totalPages}
+            totalItems={invPagination.totalItems}
+            startIndex={invPagination.startIndex}
+            endIndex={invPagination.endIndex}
+            onPageChange={invPagination.setPage}
+            itemLabel="lô thực phẩm"
+          />
+          </>
         )}
       </section>
 
@@ -575,7 +599,12 @@ export function InventoryScreen({
             type="button"
             role="menuitem"
             className="context-menu-item"
-            disabled={!dbHealthy || contextMenu.lot.status === 'Đã hủy' || contextMenu.lot.current_quantity <= 0}
+            disabled={
+              !dbHealthy ||
+              contextMenu.lot.status === 'Đã hủy' ||
+              contextMenu.lot.status === 'Đã hết' ||
+              contextMenu.lot.current_quantity <= 0
+            }
             onClick={() => {
               onOpenActionModal(contextMenu.lot, 'use');
               setContextMenu(null);
@@ -601,7 +630,12 @@ export function InventoryScreen({
             type="button"
             role="menuitem"
             className="context-menu-item"
-            disabled={!dbHealthy || contextMenu.lot.status === 'Đã hủy'}
+            disabled={
+              !dbHealthy ||
+              contextMenu.lot.status === 'Đã hủy' ||
+              contextMenu.lot.status === 'Đã hết' ||
+              contextMenu.lot.current_quantity <= 0
+            }
             onClick={() => {
               onOpenActionModal(contextMenu.lot, 'adjust');
               setContextMenu(null);
@@ -614,7 +648,12 @@ export function InventoryScreen({
             type="button"
             role="menuitem"
             className="context-menu-item"
-            disabled={!dbHealthy || contextMenu.lot.status === 'Đã hủy'}
+            disabled={
+              !dbHealthy ||
+              contextMenu.lot.status === 'Đã hủy' ||
+              contextMenu.lot.status === 'Đã hết' ||
+              contextMenu.lot.current_quantity <= 0
+            }
             onClick={() => {
               onOpenActionModal(contextMenu.lot, 'move');
               setContextMenu(null);
@@ -628,7 +667,12 @@ export function InventoryScreen({
             type="button"
             role="menuitem"
             className="context-menu-item"
-            disabled={!dbHealthy || contextMenu.lot.status === 'Đã hủy'}
+            disabled={
+              !dbHealthy ||
+              contextMenu.lot.status === 'Đã hủy' ||
+              contextMenu.lot.status === 'Đã hết' ||
+              contextMenu.lot.current_quantity <= 0
+            }
             onClick={() => {
               onOpenEditFood(contextMenu.lot);
               setContextMenu(null);
@@ -641,7 +685,12 @@ export function InventoryScreen({
             type="button"
             role="menuitem"
             className="context-menu-item is-danger"
-            disabled={!dbHealthy || contextMenu.lot.status === 'Đã hủy'}
+            disabled={
+              !dbHealthy ||
+              contextMenu.lot.status === 'Đã hủy' ||
+              contextMenu.lot.status === 'Đã hết' ||
+              contextMenu.lot.current_quantity <= 0
+            }
             onClick={() => {
               onOpenLiquidate(contextMenu.lot);
               setContextMenu(null);

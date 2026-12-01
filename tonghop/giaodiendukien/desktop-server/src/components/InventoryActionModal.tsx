@@ -68,19 +68,22 @@ export function InventoryActionModal({
     [catalogs.storage_locations, targetArea],
   );
 
+  const isOutOfStock = Boolean(lot && (lot.status === 'Đã hết' || lot.current_quantity <= 0));
+
   useEffect(() => {
     if (!open || !lot) return;
-    setMode(initialMode);
+    const effectiveMode: InventoryActionMode = isOutOfStock ? 'restock' : initialMode;
+    setMode(effectiveMode);
     setErrorMsg(null);
 
-    if (initialMode === 'use') {
+    if (effectiveMode === 'use') {
       const initialUse = defaultQuantity ?? Math.min(1, lot.current_quantity);
       setQtyInput(String(initialUse > 0 ? initialUse : lot.current_quantity));
       setReason(defaultReason ?? 'Nấu bữa tối');
-    } else if (initialMode === 'restock') {
+    } else if (effectiveMode === 'restock') {
       setQtyInput(String(defaultQuantity ?? Math.max(1, lot.min_threshold)));
       setReason(defaultReason ?? 'Mua bổ sung');
-    } else if (initialMode === 'adjust') {
+    } else if (effectiveMode === 'adjust') {
       setQtyInput(String(lot.current_quantity));
       setReason(defaultReason ?? 'Kiểm kê tủ lạnh thực tế');
     } else {
@@ -89,7 +92,7 @@ export function InventoryActionModal({
 
     setTargetArea(lot.area_type);
     setTargetLocationId(lot.location_id);
-  }, [open, lot, initialMode, defaultQuantity, defaultReason]);
+  }, [open, lot, initialMode, isOutOfStock, defaultQuantity, defaultReason]);
 
   useEffect(() => {
     if (locationsInArea.length === 0) return;
@@ -258,6 +261,7 @@ export function InventoryActionModal({
                 type="button"
                 role="tab"
                 aria-selected={mode === 'use'}
+                disabled={isOutOfStock}
                 className={`mode-tab ${mode === 'use' ? 'is-active' : ''}`}
                 onClick={() => {
                   setMode('use');
@@ -290,6 +294,7 @@ export function InventoryActionModal({
                 type="button"
                 role="tab"
                 aria-selected={mode === 'adjust'}
+                disabled={isOutOfStock}
                 className={`mode-tab ${mode === 'adjust' ? 'is-active' : ''}`}
                 onClick={() => {
                   setMode('adjust');
@@ -306,6 +311,7 @@ export function InventoryActionModal({
                 type="button"
                 role="tab"
                 aria-selected={mode === 'move'}
+                disabled={isOutOfStock}
                 className={`mode-tab ${mode === 'move' ? 'is-active' : ''}`}
                 onClick={() => {
                   setMode('move');
