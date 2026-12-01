@@ -381,10 +381,10 @@ export function useDesktopServer() {
     });
 
     const unsubPush = node.subscribePush((event: ServerPushEvent) => {
-      if (suppressDesktopPushRef.current && event.source_device === 'Desktop Server') {
+      if (suppressDesktopPushRef.current) {
         return;
       }
-      if (event.source_device !== 'Desktop Server') {
+      if (event.source_device !== 'Desktop Server' && event.source_device !== 'Python TCP Server') {
         pushToast('info', `Đồng bộ từ ${event.source_device}`, event.summary);
       }
       void refreshAllViews(false);

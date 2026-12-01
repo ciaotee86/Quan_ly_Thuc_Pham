@@ -13,15 +13,18 @@ from __future__ import annotations
 
 import atexit
 import base64
+import http.client
 import json
 import logging
 import os
 import sqlite3
+import ssl
 import threading
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
+from urllib.parse import urlsplit
 
 LOGGER = logging.getLogger("food_management.database")
 
@@ -166,6 +169,38 @@ class _TursoHttpConnection:
         self._timeout = timeout
         self._baton: Optional[str] = None
         self._sticky_url: Optional[str] = None
+        self._http_conn: Optional[http.client.HTTPConnection] = None
+        self._http_origin: Optional[Tuple[str, str, int]] = None
+        self._ssl_ctx = ssl.create_default_context()
+
+    def _close_http(self) -> None:
+        if self._http_conn is not None:
+            try:
+                self._http_conn.close()
+            except Exception:
+                pass
+            self._http_conn = None
+            self._http_origin = None
+
+    def _get_http_conn(self, target_url: str) -> Tuple[http.client.HTTPConnection, str]:
+        parsed = urlsplit(target_url)
+        scheme = parsed.scheme.lower() or "https"
+        host = parsed.hostname or ""
+        port = parsed.port or (443 if scheme == "https" else 80)
+        path = parsed.path or "/v2/pipeline"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+        origin = (scheme, host, port)
+        if self._http_conn is None or self._http_origin != origin:
+            self._close_http()
+            if scheme == "https":
+                self._http_conn = http.client.HTTPSConnection(
+                    host, port, timeout=self._timeout, context=self._ssl_ctx
+                )
+            else:
+                self._http_conn = http.client.HTTPConnection(host, port, timeout=self._timeout)
+            self._http_origin = origin
+        return self._http_conn, path
 
     def _post_pipeline(
         self,
@@ -185,29 +220,51 @@ class _TursoHttpConnection:
             if self._sticky_url:
                 target_url = self._sticky_url
 
-        encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(
-            target_url,
-            data=encoded,
-            method="POST",
-            headers={
-                "Authorization": f"Bearer {self._auth_token}",
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-            },
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:
-                payload = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="ignore")[:300]
-            self._baton = None
-            self._sticky_url = None
-            raise sqlite3.OperationalError(f"Turso HTTP {exc.code}: {detail}") from exc
-        except Exception as exc:
-            self._baton = None
-            self._sticky_url = None
-            raise sqlite3.OperationalError(f"Turso connection error: {exc}") from exc
+        encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        headers = {
+            "Authorization": f"Bearer {self._auth_token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Connection": "keep-alive",
+        }
+
+        payload: Optional[Dict[str, Any]] = None
+        last_exc: Optional[Exception] = None
+        # Retry once transparently if a keep-alive TLS socket was closed by Turso edge
+        max_attempts = 2 if not use_baton else 1
+        for attempt in range(max_attempts):
+            try:
+                conn, path = self._get_http_conn(target_url)
+                conn.request("POST", path, body=encoded, headers=headers)
+                resp = conn.getresponse()
+                raw_resp = resp.read()
+                if resp.status >= 400:
+                    detail = raw_resp.decode("utf-8", errors="ignore")[:300]
+                    self._baton = None
+                    self._sticky_url = None
+                    if resp.status >= 500:
+                        self._close_http()
+                    raise sqlite3.OperationalError(f"Turso HTTP {resp.status}: {detail}")
+                payload = json.loads(raw_resp.decode("utf-8"))
+                break
+            except sqlite3.OperationalError:
+                raise
+            except (http.client.HTTPException, OSError) as exc:
+                last_exc = exc
+                self._close_http()
+                if attempt + 1 < max_attempts:
+                    continue
+                self._baton = None
+                self._sticky_url = None
+                raise sqlite3.OperationalError(f"Turso connection error: {exc}") from exc
+            except Exception as exc:
+                self._close_http()
+                self._baton = None
+                self._sticky_url = None
+                raise sqlite3.OperationalError(f"Turso connection error: {exc}") from exc
+
+        if payload is None:
+            raise sqlite3.OperationalError(f"Turso connection error: {last_exc}")
 
         if close_stream:
             self._baton = None
@@ -230,6 +287,28 @@ class _TursoHttpConnection:
         if params:
             stmt["args"] = [_encode_hrana_arg(p) for p in params]
         return {"type": "execute", "stmt": stmt}
+
+    def execute_batch_select(
+        self,
+        queries: List[Tuple[str, Union[Tuple[Any, ...], List[Any]]]],
+    ) -> List[List[Dict[str, Any]]]:
+        """Execute multiple SELECT queries in ONE single Turso Hrana HTTP v2 pipeline roundtrip."""
+        if not queries:
+            return []
+        reqs = [self._build_stmt(q, p) for q, p in queries]
+        results = self._post_pipeline(reqs, use_baton=False, close_stream=True)
+        out: List[List[Dict[str, Any]]] = []
+        for idx in range(len(queries)):
+            res = results[idx].get("response", {}).get("result", {}) if idx < len(results) else {}
+            cols = [str(c.get("name") or f"col_{i}") for i, c in enumerate(res.get("cols") or [])]
+            raw_rows = res.get("rows") or []
+            out.append(
+                [
+                    dict(zip(cols, (_decode_hrana_cell(cell) for cell in row)))
+                    for row in raw_rows
+                ]
+            )
+        return out
 
     def _execute_single(self, query: str, params: Any = ()) -> Dict[str, Any]:
         upper = query.strip().upper().rstrip(";")
@@ -264,11 +343,13 @@ class _TursoHttpConnection:
             return results[0].get("response", {}).get("result", {})
 
         in_tx = self._baton is not None
+        is_read_only = upper.startswith("SELECT") or upper.startswith("WITH ") or upper.startswith("PRAGMA ")
         reqs = [self._build_stmt(query, params)]
-        if not in_tx:
+        prepend_fk = (not in_tx) and (not is_read_only)
+        if prepend_fk:
             reqs = [self._build_stmt("PRAGMA foreign_keys = ON;")] + reqs
         results = self._post_pipeline(reqs, use_baton=in_tx, close_stream=not in_tx)
-        idx = 0 if in_tx else 1
+        idx = 1 if prepend_fk else 0
         return results[idx].get("response", {}).get("result", {})
 
     def cursor(self) -> _TursoHttpCursor:
@@ -313,6 +394,7 @@ class _TursoHttpConnection:
             except Exception:
                 self._baton = None
                 self._sticky_url = None
+        self._close_http()
 
 
 def _turso_credentials() -> Tuple[str, str]:
@@ -355,8 +437,18 @@ class DatabaseManager:
             return
         self.lock = threading.RLock()
         self._conn: Optional[sqlite3.Connection] = None
+        self._db_version: int = 1
         self._initialized = True
         self.configure(db_path=db_path, schema_path=schema_path, seed_path=seed_path)
+
+    def bump_version(self) -> int:
+        with self.lock:
+            self._db_version += 1
+            return self._db_version
+
+    def get_version(self) -> int:
+        with self.lock:
+            return self._db_version
 
     def close(self) -> None:
         """Close the persistent SQLite connection cleanly (safe to call multiple times)."""
@@ -448,6 +540,7 @@ class DatabaseManager:
                 conn.execute("COMMIT;")
                 if is_turso:
                     self._sync_if_turso(conn)
+                self._db_version += 1
             except Exception:
                 try:
                     conn.execute("ROLLBACK;")
@@ -478,6 +571,7 @@ class DatabaseManager:
 
             if is_turso:
                 self._sync_if_turso(conn)
+            self._db_version += 1
 
     def create_snapshot(self, backup_filename: str = "seed_backup.db") -> str:
         """
@@ -556,6 +650,7 @@ class DatabaseManager:
                 if os.path.exists(self.seed_path):
                     with open(self.seed_path, "r", encoding="utf-8") as f:
                         conn.executescript(f.read())
+                self._db_version += 1
                 return {
                     "ok": True,
                     "success": True,
@@ -591,6 +686,7 @@ class DatabaseManager:
             dest_conn.execute("PRAGMA journal_mode = WAL;")
             dest_conn.execute("PRAGMA synchronous = NORMAL;")
             dest_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            self._db_version += 1
 
         return {
             "ok": True,
@@ -598,6 +694,24 @@ class DatabaseManager:
             "backup_path": backup_path,
             "source": "seed_scripts" if force_from_seed else "snapshot",
         }
+
+    def fetch_batch(
+        self,
+        queries: List[Tuple[str, Union[Tuple[Any, ...], List[Any]]]],
+    ) -> List[List[Dict[str, Any]]]:
+        """Execute multiple SELECT queries in one locked batch (1 single HTTP roundtrip on Turso)."""
+        if not queries:
+            return []
+        with self.lock:
+            conn = self._ensure_conn()
+            if getattr(conn, "is_turso", False) and hasattr(conn, "execute_batch_select"):
+                return conn.execute_batch_select(queries)
+            results: List[List[Dict[str, Any]]] = []
+            for q, p in queries:
+                cursor = conn.cursor()
+                cursor.execute(q, p)
+                results.append([dict(row) for row in cursor.fetchall()])
+            return results
 
     def fetch_all(self, query: str, params: Union[Tuple[Any, ...], List[Any]] = ()) -> List[Dict[str, Any]]:
         with self.lock:
@@ -634,6 +748,7 @@ class DatabaseManager:
                     self._sync_if_turso(conn)
                 else:
                     cursor.execute("COMMIT;")
+                self._db_version += 1
                 return {"lastrowid": lastrowid, "rows_affected": rowcount}
             except Exception:
                 try:
@@ -693,6 +808,18 @@ def create_snapshot(backup_filename: str = "seed_backup.db") -> str:
 def quick_reset(backup_filename: str = "seed_backup.db", force_from_seed: bool = False) -> Dict[str, Any]:
     """Restore the active SQLite database from snapshot or clean seed scripts."""
     return db.quick_reset(backup_filename=backup_filename, force_from_seed=force_from_seed)
+
+
+def query_batch(
+    queries: List[Tuple[str, Union[Tuple[Any, ...], List[Any]]]],
+) -> List[List[Dict[str, Any]]]:
+    """Execute multiple SELECT queries in one single batch (1 HTTP pipeline call on Turso)."""
+    return db.fetch_batch(queries)
+
+
+def get_db_version() -> int:
+    """Return monotonic DB mutation version counter for instant multi-client cache coherence."""
+    return db.get_version()
 
 
 def get_db_backend() -> str:

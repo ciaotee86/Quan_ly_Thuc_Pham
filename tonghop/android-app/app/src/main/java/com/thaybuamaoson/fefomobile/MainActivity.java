@@ -741,6 +741,17 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null && webView.getVisibility() == View.VISIBLE) {
+            try {
+                webView.evaluateJavascript("window.dispatchEvent(new Event('fefo:resume'));", null);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         super.onDestroy();
         bgExecutor.shutdownNow();

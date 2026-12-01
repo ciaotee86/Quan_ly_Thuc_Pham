@@ -29,6 +29,7 @@ export interface PythonRuntimeControlPayload {
 
 export interface PythonStatusPayload {
   ok?: boolean;
+  data_version?: number;
   simulation_date?: string;
   warning_days_threshold?: number;
   fefo_high_days?: number;
@@ -75,6 +76,12 @@ export function isLivePythonServerOrigin(): boolean {
   return port !== '5173' && port !== '5174';
 }
 
+let activePythonClientId = '';
+
+export function setActivePythonClientId(clientId: string): void {
+  activePythonClientId = clientId.trim();
+}
+
 export function getPythonApiBase(): string {
   if (typeof window === 'undefined') return '';
   return window.location.origin;
@@ -93,6 +100,7 @@ export async function pythonApiRequest<T = Record<string, unknown>>(
     const headers: Record<string, string> = {
       Accept: 'application/json',
       'X-Client-Role': isServerRole ? 'server' : 'client',
+      ...(activePythonClientId ? { 'X-Client-Id': activePythonClientId } : {}),
       ...extraHeaders,
     };
     const init: RequestInit = { method, headers };
@@ -287,30 +295,104 @@ function normalizeTxAction(actionType: unknown): TransactionActionType {
   return 'Điều chỉnh';
 }
 
+interface PythonSyncStatePayload {
+  ok?: boolean;
+  unchanged?: boolean;
+  data_version?: number;
+  lan_ip?: string;
+  wifi_ssid?: string;
+  connected_clients?: ConnectedClientSession[];
+  runtime_control?: PythonRuntimeControlPayload;
+  status?: PythonStatusPayload;
+  catalogs?: Record<string, unknown>;
+  inventory?: Record<string, unknown>[];
+  audit_log?: Record<string, unknown>[];
+  recipes?: Record<string, unknown>[] | Record<string, unknown>;
+}
+
 export async function fetchPythonHydratedState(
   currentDb: HouseholdDatabaseState,
+  sinceVersion?: number,
 ): Promise<{
   ok: boolean;
+  unchanged?: boolean;
+  dataVersion?: number;
   db?: HouseholdDatabaseState;
   statusPayload?: PythonStatusPayload;
   connectedClients?: ConnectedClientSession[];
   latency_ms: number;
 }> {
   const started = Date.now();
-  const [stRes, catRes, invRes, logRes, recRes] = await Promise.all([
-    pythonApiRequest<PythonStatusPayload>('GET', '/api/status'),
-    pythonApiRequest<Record<string, unknown>>('GET', '/api/catalogs'),
-    pythonApiRequest<Record<string, unknown>[]>('GET', '/api/inventory'),
-    pythonApiRequest<Record<string, unknown>[]>('GET', '/api/audit-log?limit=200'),
-    pythonApiRequest<Record<string, unknown>>('GET', '/api/recipes'),
-  ]);
+  let st: PythonStatusPayload = {};
+  let catData: Record<string, unknown> = {};
+  let rawInv: Record<string, unknown>[] = [];
+  let rawLogs: Record<string, unknown>[] = [];
+  let recPayload: unknown = [];
+  let dataVersion = 0;
 
-  if (!stRes.ok || !catRes.ok || !invRes.ok) {
+  const syncQuery =
+    typeof sinceVersion === 'number' && sinceVersion > 0
+      ? `/api/sync-state?since_version=${sinceVersion}&audit_limit=200`
+      : '/api/sync-state?audit_limit=200';
+
+  const syncRes = await pythonApiRequest<PythonSyncStatePayload>('GET', syncQuery);
+  if (syncRes.ok && syncRes.data) {
+    dataVersion = Number(syncRes.data.data_version ?? syncRes.data.status?.data_version ?? 0);
+    if (syncRes.data.unchanged) {
+      const partialClients: ConnectedClientSession[] | undefined = Array.isArray(syncRes.data.connected_clients)
+        ? syncRes.data.connected_clients.map((c) => ({
+            client_id: String(c.client_id ?? ''),
+            device_name: String(c.device_name ?? 'Client'),
+            ip_address: String(c.ip_address ?? '127.0.0.1'),
+            connected_at: String(c.connected_at ?? ''),
+            last_seen_at: String(c.last_seen_at ?? ''),
+            status: c.status === 'Disconnected' ? 'Disconnected' : 'Connected',
+          }))
+        : undefined;
+      return {
+        ok: true,
+        unchanged: true,
+        dataVersion,
+        statusPayload: {
+          data_version: dataVersion,
+          lan_ip: syncRes.data.lan_ip,
+          wifi_ssid: syncRes.data.wifi_ssid,
+          runtime_control: syncRes.data.runtime_control,
+          connected_clients: partialClients,
+        },
+        connectedClients: partialClients,
+        latency_ms: Math.max(1, Date.now() - started),
+      };
+    }
+    st = syncRes.data.status ?? {};
+    catData = syncRes.data.catalogs ?? {};
+    rawInv = Array.isArray(syncRes.data.inventory) ? syncRes.data.inventory : [];
+    rawLogs = Array.isArray(syncRes.data.audit_log) ? syncRes.data.audit_log : [];
+    recPayload = syncRes.data.recipes ?? [];
+  } else if (syncRes.status === 404) {
+    // Fallback to legacy 5-endpoint hydration if connecting to an older server binary
+    const [stRes, catRes, invRes, logRes, recRes] = await Promise.all([
+      pythonApiRequest<PythonStatusPayload>('GET', '/api/status'),
+      pythonApiRequest<Record<string, unknown>>('GET', '/api/catalogs'),
+      pythonApiRequest<Record<string, unknown>[]>('GET', '/api/inventory'),
+      pythonApiRequest<Record<string, unknown>[]>('GET', '/api/audit-log?limit=200'),
+      pythonApiRequest<Record<string, unknown>>('GET', '/api/recipes'),
+    ]);
+
+    if (!stRes.ok || !catRes.ok || !invRes.ok) {
+      return { ok: false, latency_ms: Math.max(1, Date.now() - started) };
+    }
+
+    st = stRes.data ?? {};
+    dataVersion = Number(st.data_version ?? 0);
+    catData = catRes.data ?? {};
+    rawInv = Array.isArray(invRes.data) ? invRes.data : [];
+    rawLogs = Array.isArray(logRes.data) ? logRes.data : [];
+    recPayload = recRes.data;
+  } else {
     return { ok: false, latency_ms: Math.max(1, Date.now() - started) };
   }
 
-  const st = stRes.data ?? {};
-  const catData = catRes.data ?? {};
   const rawCats = Array.isArray(catData.categories) ? (catData.categories as Record<string, unknown>[]) : [];
   const rawUnits = Array.isArray(catData.units) ? (catData.units as Record<string, unknown>[]) : [];
   const rawLocs = Array.isArray(catData.storage_locations)
@@ -319,13 +401,10 @@ export async function fetchPythonHydratedState(
       ? (catData.locations as Record<string, unknown>[])
       : [];
   const rawFoods = Array.isArray(catData.foods) ? (catData.foods as Record<string, unknown>[]) : [];
-  const rawInv = Array.isArray(invRes.data) ? invRes.data : [];
-  const rawLogs = Array.isArray(logRes.data) ? logRes.data : [];
-  const recPayload = recRes.data;
   const rawRecipes = Array.isArray(recPayload)
     ? (recPayload as Record<string, unknown>[])
-    : recPayload && Array.isArray(recPayload.data)
-      ? (recPayload.data as Record<string, unknown>[])
+    : recPayload && typeof recPayload === 'object' && Array.isArray((recPayload as Record<string, unknown>).data)
+      ? ((recPayload as Record<string, unknown>).data as Record<string, unknown>[])
       : [];
 
   const categories: Category[] = rawCats.map((c) => ({
@@ -536,6 +615,8 @@ export async function fetchPythonHydratedState(
 
   return {
     ok: true,
+    unchanged: false,
+    dataVersion,
     db: hydrated,
     statusPayload: st,
     connectedClients,

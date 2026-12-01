@@ -324,6 +324,21 @@ export class SimulatedClientTransport {
         this.lastErrorMessage = null;
         this.notifySnapshot();
       }
+    } else if (
+      isLivePythonServerOrigin() &&
+      (event.type === 'INVENTORY_CHANGED' ||
+        event.type === 'ALERTS_UPDATED' ||
+        event.type === 'CATALOGS_UPDATED' ||
+        event.type === 'SETTINGS_UPDATED' ||
+        event.type === 'SIMULATION_DATE_CHANGED')
+    ) {
+      const liveSnap = this.localServer.getStatusSnapshot();
+      this.cache.system_config = liveSnap.system_config;
+      this.cache.effective_date = liveSnap.effective_date;
+      this.cache.alerts = liveSnap.alerts_summary;
+      this.cache.last_synced_at = event.timestamp;
+      this.persistCache();
+      this.notifySnapshot();
     }
 
     for (const listener of this.pushListeners) {

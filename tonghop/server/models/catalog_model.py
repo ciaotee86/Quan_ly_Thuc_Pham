@@ -11,25 +11,21 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from server.database import DatabaseTransaction, query_all, query_one
+from server.database import DatabaseTransaction, query_all, query_batch, query_one
 
 
 class CatalogModel:
     """Manages catalog entities and computes foreign-key reference counts."""
 
     def get_reference_counts(self) -> Dict[str, Dict[int, int]]:
-        """Compute reference counts for categories, units, and storage_locations."""
-        cat_rows = query_all(
-            "SELECT category_id, COUNT(*) AS cnt FROM foods GROUP BY category_id;"
-        )
-        unit_rows = query_all(
-            "SELECT unit_id, COUNT(*) AS cnt FROM food_items GROUP BY unit_id;"
-        )
-        loc_rows = query_all(
-            "SELECT location_id, COUNT(*) AS cnt FROM food_items GROUP BY location_id;"
-        )
-        food_rows = query_all(
-            "SELECT food_id, COUNT(*) AS cnt FROM food_items GROUP BY food_id;"
+        """Compute reference counts for categories, units, and storage_locations in 1 batch."""
+        cat_rows, unit_rows, loc_rows, food_rows = query_batch(
+            [
+                ("SELECT category_id, COUNT(*) AS cnt FROM foods GROUP BY category_id;", ()),
+                ("SELECT unit_id, COUNT(*) AS cnt FROM food_items GROUP BY unit_id;", ()),
+                ("SELECT location_id, COUNT(*) AS cnt FROM food_items GROUP BY location_id;", ()),
+                ("SELECT food_id, COUNT(*) AS cnt FROM food_items GROUP BY food_id;", ()),
+            ]
         )
 
         return {
@@ -40,20 +36,43 @@ class CatalogModel:
         }
 
     def get_catalogs(self) -> Dict[str, Any]:
-        """Return full catalogs bundle with server-computed reference_counts."""
-        categories = query_all("SELECT * FROM categories ORDER BY category_id;")
-        locations = query_all("SELECT * FROM storage_locations ORDER BY location_id;")
-        units = query_all("SELECT * FROM units ORDER BY unit_id;")
-        foods = query_all(
-            """
-            SELECT f.*, c.category_name
-            FROM foods f
-            LEFT JOIN categories c ON f.category_id = c.category_id
-            ORDER BY f.food_name;
-            """
+        """Return full catalogs bundle with server-computed reference_counts in 1 batch."""
+        (
+            categories,
+            locations,
+            units,
+            foods,
+            cat_rows,
+            unit_rows,
+            loc_rows,
+            food_rows,
+        ) = query_batch(
+            [
+                ("SELECT * FROM categories ORDER BY category_id;", ()),
+                ("SELECT * FROM storage_locations ORDER BY location_id;", ()),
+                ("SELECT * FROM units ORDER BY unit_id;", ()),
+                (
+                    """
+                    SELECT f.*, c.category_name
+                    FROM foods f
+                    LEFT JOIN categories c ON f.category_id = c.category_id
+                    ORDER BY f.food_name;
+                    """,
+                    (),
+                ),
+                ("SELECT category_id, COUNT(*) AS cnt FROM foods GROUP BY category_id;", ()),
+                ("SELECT unit_id, COUNT(*) AS cnt FROM food_items GROUP BY unit_id;", ()),
+                ("SELECT location_id, COUNT(*) AS cnt FROM food_items GROUP BY location_id;", ()),
+                ("SELECT food_id, COUNT(*) AS cnt FROM food_items GROUP BY food_id;", ()),
+            ]
         )
 
-        ref_counts = self.get_reference_counts()
+        ref_counts = {
+            "categories": {int(r["category_id"]): int(r["cnt"]) for r in cat_rows},
+            "units": {int(r["unit_id"]): int(r["cnt"]) for r in unit_rows},
+            "locations": {int(r["location_id"]): int(r["cnt"]) for r in loc_rows},
+            "foods": {int(r["food_id"]): int(r["cnt"]) for r in food_rows},
+        }
 
         for cat in categories:
             cat["reference_count"] = ref_counts["categories"].get(int(cat["category_id"]), 0)
@@ -74,16 +93,34 @@ class CatalogModel:
         }
 
     def get_metadata(self) -> Dict[str, Any]:
-        """Return lightweight metadata lists plus reference_counts."""
-        ref_counts = self.get_reference_counts()
-        categories = query_all("SELECT category_id, category_name FROM categories ORDER BY category_id;")
-        locations = query_all(
-            "SELECT location_id, location_name, area_type FROM storage_locations ORDER BY location_id;"
+        """Return lightweight metadata lists plus reference_counts in 1 batch."""
+        (
+            categories,
+            locations,
+            units,
+            foods,
+            cat_rows,
+            unit_rows,
+            loc_rows,
+            food_rows,
+        ) = query_batch(
+            [
+                ("SELECT category_id, category_name FROM categories ORDER BY category_id;", ()),
+                ("SELECT location_id, location_name, area_type FROM storage_locations ORDER BY location_id;", ()),
+                ("SELECT unit_id, unit_name FROM units ORDER BY unit_id;", ()),
+                ("SELECT food_id, food_code, food_name, category_id FROM foods ORDER BY food_name;", ()),
+                ("SELECT category_id, COUNT(*) AS cnt FROM foods GROUP BY category_id;", ()),
+                ("SELECT unit_id, COUNT(*) AS cnt FROM food_items GROUP BY unit_id;", ()),
+                ("SELECT location_id, COUNT(*) AS cnt FROM food_items GROUP BY location_id;", ()),
+                ("SELECT food_id, COUNT(*) AS cnt FROM food_items GROUP BY food_id;", ()),
+            ]
         )
-        units = query_all("SELECT unit_id, unit_name FROM units ORDER BY unit_id;")
-        foods = query_all(
-            "SELECT food_id, food_code, food_name, category_id FROM foods ORDER BY food_name;"
-        )
+        ref_counts = {
+            "categories": {int(r["category_id"]): int(r["cnt"]) for r in cat_rows},
+            "units": {int(r["unit_id"]): int(r["cnt"]) for r in unit_rows},
+            "locations": {int(r["location_id"]): int(r["cnt"]) for r in loc_rows},
+            "foods": {int(r["food_id"]): int(r["cnt"]) for r in food_rows},
+        }
 
         for cat in categories:
             cat["reference_count"] = ref_counts["categories"].get(int(cat["category_id"]), 0)

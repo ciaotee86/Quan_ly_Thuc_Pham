@@ -9,6 +9,8 @@ Zero raw SQL queries or direct database driver calls live in this module.
 
 from __future__ import annotations
 
+import threading
+import time
 from typing import Any, Dict, List, Optional, Union
 
 from server.models import (
@@ -23,10 +25,17 @@ _catalog_model = CatalogModel()
 _recipe_model = RecipeModel(config_model=_config_model, catalog_model=_catalog_model)
 _inventory_model = FoodInventoryModel(config_model=_config_model, recipe_model=_recipe_model)
 
+_SYNC_CACHE_LOCK = threading.Lock()
+_SYNC_CACHE: Dict[str, Any] = {"version": -1, "ts": 0.0, "payload": None}
+_SYNC_CACHE_TTL_SECONDS = 15.0
 
-def get_status() -> Dict[str, Any]:
-    """Return server health & active simulation configuration snapshot."""
-    cfg = _config_model.get_config()
+
+def get_data_version() -> int:
+    """Return monotonic database version counter for fast multi-client cache coherence."""
+    return _config_model.get_db_version()
+
+
+def _format_status_from_cfg(cfg: Dict[str, Any]) -> Dict[str, Any]:
     db_backend = cfg.get("db_backend", "sqlite3_local")
     db_label = (
         "Turso Cloud SQLite (Hrana HTTP v2)"
@@ -38,6 +47,7 @@ def get_status() -> Dict[str, Any]:
         "server": "Python Pure TCP Socket Server",
         "database": db_label,
         "db_backend": db_backend,
+        "data_version": _config_model.get_db_version(),
         "simulation_date": cfg["simulation_date"],
         "app_name": cfg["app_name"],
         "app_version": cfg["app_version"],
@@ -48,6 +58,51 @@ def get_status() -> Dict[str, Any]:
         "pairing_pin": cfg["pairing_pin"],
         "timezone": cfg["timezone"],
     }
+
+
+def get_status() -> Dict[str, Any]:
+    """Return server health & active simulation configuration snapshot."""
+    cfg = _config_model.get_config()
+    return _format_status_from_cfg(cfg)
+
+
+def get_sync_state(audit_limit: Union[int, str] = 200) -> Dict[str, Any]:
+    """Return full hydrated snapshot (status + catalogs + inventory + audit + recipes) in 1 batch.
+
+    Cached by monotonic `data_version` so multiple clients syncing simultaneously after a mutation
+    share a single DB roundtrip instead of stampeding Turso/SQLite.
+    """
+    parsed_limit = int(audit_limit) if audit_limit not in (None, "") else 200
+    current_ver = _config_model.get_db_version()
+    now = time.monotonic()
+    with _SYNC_CACHE_LOCK:
+        cached = _SYNC_CACHE.get("payload")
+        if (
+            cached is not None
+            and _SYNC_CACHE.get("version") == current_ver
+            and _SYNC_CACHE.get("limit") == parsed_limit
+            and (now - float(_SYNC_CACHE.get("ts", 0.0))) < _SYNC_CACHE_TTL_SECONDS
+        ):
+            return dict(cached)
+
+    bundle = _config_model.fetch_full_sync_snapshot(audit_limit=parsed_limit)
+    cfg = bundle["config"]
+    payload = {
+        "ok": True,
+        "unchanged": False,
+        "data_version": bundle["data_version"],
+        "status": _format_status_from_cfg(cfg),
+        "catalogs": bundle["catalogs"],
+        "inventory": bundle["inventory"],
+        "audit_log": bundle["audit_log"],
+        "recipes": bundle["recipes"],
+    }
+    with _SYNC_CACHE_LOCK:
+        _SYNC_CACHE["version"] = bundle["data_version"]
+        _SYNC_CACHE["limit"] = parsed_limit
+        _SYNC_CACHE["ts"] = time.monotonic()
+        _SYNC_CACHE["payload"] = payload
+    return dict(payload)
 
 
 def get_system_config() -> Dict[str, Any]:
