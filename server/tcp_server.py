@@ -151,8 +151,38 @@ class SseBroker:
             "queue": sub_queue,
             "sock": client_sock,
         }
+        stale_socks: list[socket.socket] = []
+        is_mobile_like = role != "server" and (
+            cid.startswith("mob-") or "(APK)" in device_name or "(Mobile" in device_name
+        )
         with self._lock:
-            self._subscribers.append(entry)
+            kept = []
+            for existing in self._subscribers:
+                same_id = existing["client_id"] == cid
+                same_mobile_device = (
+                    is_mobile_like
+                    and existing.get("role", "client") != "server"
+                    and existing.get("device_name") == device_name
+                    and existing.get("ip_address") == ip_address
+                )
+                if same_id or same_mobile_device:
+                    old_sock = existing.get("sock")
+                    if old_sock is not None and old_sock is not client_sock:
+                        stale_socks.append(old_sock)
+                else:
+                    kept.append(existing)
+            kept.append(entry)
+            self._subscribers = kept
+        # Silently close any replaced ghost SSE socket so reopened APKs / refreshed tabs never duplicate
+        for s in stale_socks:
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                s.close()
+            except OSError:
+                pass
         return sub_queue, cid
 
     def touch(self, sub_queue: queue.Queue[tuple[str, dict[str, Any]]]) -> None:
@@ -297,17 +327,23 @@ def _summarize_api_trace(
     if path == "/api/food/add":
         name = payload.get("food_name") or (result.get("food_name") if isinstance(result, dict) else "") or f"food#{payload.get('food_id', '?')}"
         qty = payload.get("quantity", payload.get("current_quantity", ""))
-        return f"Nhập kho mới: {name} (SL: {qty}) -> lưu CSDL"
+        return f"Client gửi lên Server -> Đã ghi CSDL (INSERT): Nhập kho mới '{name}' (SL: {qty}) -> Phát sóng SSE"
     if path == "/api/food/use":
         qty = payload.get("quantity", payload.get("quantity_used", ""))
         item_id = payload.get("item_id", "?")
-        return f"Xuất dùng nguyên tử lô #{item_id} (SL: {qty}) -> ACID RLock OK"
+        fname = result.get("food_name", "") if isinstance(result, dict) else ""
+        label = f" '{fname}'" if fname else ""
+        return f"Client gửi lên Server -> Đã ghi CSDL (ACID RLock): Xuất dùng lô #{item_id}{label} (SL: -{qty}) -> Phát sóng SSE"
     if path == "/api/food/update":
-        return f"Cập nhật thông tin lô #{payload.get('item_id', '?')}"
+        return f"Client gửi lên Server -> Đã ghi CSDL (UPDATE): Sửa thông tin lô #{payload.get('item_id', '?')} -> Phát sóng SSE"
     if path == "/api/food/adjust":
-        return f"Kiểm kê điều chỉnh lô #{payload.get('item_id', '?')} -> SL mới: {payload.get('new_quantity', payload.get('quantity', '?'))}"
+        fname = result.get("food_name", "") if isinstance(result, dict) else ""
+        label = f" '{fname}'" if fname else ""
+        return f"Client gửi lên Server -> Đã ghi CSDL (ADJUST): Kiểm kê lô #{payload.get('item_id', '?')}{label} -> SL mới: {payload.get('new_quantity', payload.get('quantity', '?'))} -> Phát sóng SSE"
     if path == "/api/food/delete":
-        return f"Xóa mềm / tiêu hủy lô #{payload.get('item_id', '?')} (giữ Audit Trail)"
+        fname = result.get("food_name", "") if isinstance(result, dict) else ""
+        label = f" '{fname}'" if fname else ""
+        return f"Client gửi lên Server -> Đã ghi CSDL (SOFT DELETE): Hủy lô #{payload.get('item_id', '?')}{label} (lưu Audit Trail) -> Phát sóng SSE"
     if path == "/api/fefo":
         cnt = len(result.get("items", [])) if isinstance(result, dict) else (len(result) if isinstance(result, list) else 0)
         return f"Tính toán xếp hạng FEFO -> trả {cnt} lô thực phẩm"
@@ -334,19 +370,19 @@ def _summarize_api_trace(
         cnt = len(result) if isinstance(result, list) else len(result.get("logs", [])) if isinstance(result, dict) else 0
         return f"Truy xuất nhật ký biến động kho (Audit Trail) -> {cnt} bản ghi"
     if path == "/api/simulation/date":
-        return f"Đổi mốc ngày hệ thống -> {payload.get('simulation_date') or payload.get('new_date') or '?'}"
+        return f"Gửi lên Server -> Đã ghi CSDL: Đổi mốc ngày FEFO sang {payload.get('simulation_date') or payload.get('new_date') or '?'} -> Phát sóng SSE"
     if path == "/api/system/config":
-        return "Cập nhật cấu hình ngưỡng FEFO & hệ thống vào CSDL"
+        return "Gửi lên Server -> Đã ghi CSDL: Lưu cấu hình ngưỡng FEFO & hệ thống -> Phát sóng SSE"
     if path == "/api/system/snapshot":
-        return "Tạo bản sao lưu SQLite Snapshot (seed_backup.db)"
+        return "Gửi lên Server -> Đã tạo bản sao lưu CSDL Snapshot (seed_backup.db)"
     if path == "/api/system/reset":
-        return "Khôi phục dữ liệu mẫu 1 chạm (Quick Reset)"
+        return "Gửi lên Server -> Đã ghi CSDL: Khôi phục dữ liệu mẫu 1 chạm (Quick Reset) -> Phát sóng SSE"
     if path == "/api/system/runtime-control":
-        return f"Điều khiển Runtime Server (Listener/DB/Fault)"
+        return "Điều khiển Runtime Server (Listener/DB/Fault)"
     if path == "/api/system/disconnect-client":
         return f"Ngắt phiên kết nối client_id={payload.get('client_id', '?')}"
     if path.startswith("/api/catalogs/") or path.startswith("/api/recipes/"):
-        return f"Cập nhật danh mục/công thức ({path})"
+        return f"Client gửi lên Server -> Đã ghi CSDL: Cập nhật danh mục/công thức ({path}) -> Phát sóng SSE"
     return f"Xử lý {method} {path} -> HTTP {status}"
 
 
