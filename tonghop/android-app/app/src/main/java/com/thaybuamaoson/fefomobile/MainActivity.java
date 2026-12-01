@@ -745,6 +745,10 @@ public class MainActivity extends AppCompatActivity {
         super.onDestroy();
         bgExecutor.shutdownNow();
         if (webView != null) {
+            try {
+                webView.evaluateJavascript("window.dispatchEvent(new Event('pagehide'));", null);
+            } catch (Exception ignored) {
+            }
             webView.destroy();
         }
     }

@@ -970,7 +970,8 @@ kbd {
   margin: 0;
   font-size: var(--text-xs);
   line-height: 1.45;
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 .qr-kv-list dt {

@@ -464,6 +464,27 @@ export class SimulatedServerNode {
       const es = new EventSource(sseUrl);
       this.sseSource = es;
 
+      // Instant server disconnect when closing tab or FEFO-Client.exe (even behind Render proxy)
+      if (role !== 'server' && typeof window !== 'undefined') {
+        const notifyUnload = () => {
+          const activeId = this.activeSseClientId;
+          if (!activeId) return;
+          this.activeSseClientId = null;
+          try {
+            if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+              navigator.sendBeacon(
+                `${getPythonApiBase()}/api/system/disconnect-client`,
+                new Blob([JSON.stringify({ client_id: activeId })], { type: 'application/json' }),
+              );
+            }
+          } catch {
+            // ignore
+          }
+        };
+        window.addEventListener('pagehide', notifyUnload, { once: true });
+        window.addEventListener('beforeunload', notifyUnload, { once: true });
+      }
+
       es.addEventListener('connected', (evt: MessageEvent) => {
         try {
           const parsed = JSON.parse(String(evt.data || '{}')) as {
