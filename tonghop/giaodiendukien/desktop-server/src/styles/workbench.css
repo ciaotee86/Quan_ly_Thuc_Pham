@@ -1883,11 +1883,30 @@ kbd {
 }
 
 .ai-upload-preview {
-  width: 64px;
-  height: 64px;
-  object-fit: cover;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-2);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
+  background-color: var(--bg-surface);
+  overflow: hidden;
+}
+
+.ai-upload-preview img {
+  width: 64px;
+  height: 64px;
+  flex-shrink: 0;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+}
+
+.ai-upload-preview .t-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ai-suggested-field {

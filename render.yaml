@@ -1,7 +1,8 @@
-services:
+﻿services:
   - type: web
     name: fefo-quan-ly-thuc-pham
     runtime: python
+    rootDir: tonghop
     plan: free
     buildCommand: pip install -r requirements.txt
     startCommand: python server/tcp_server.py
