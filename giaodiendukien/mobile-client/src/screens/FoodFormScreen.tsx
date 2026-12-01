@@ -305,7 +305,7 @@ export function FoodFormScreen({
           {/* IN01: food_code */}
           <div className="mob-field">
             <label htmlFor="mob-form-food-code" className="mob-field-label">
-              <span>Mã thực phẩm (IN01) *</span>
+              <span>Mã thực phẩm *</span>
               {mode === 'create' && !mergeIntoFoodId && (
                 <button
                   type="button"

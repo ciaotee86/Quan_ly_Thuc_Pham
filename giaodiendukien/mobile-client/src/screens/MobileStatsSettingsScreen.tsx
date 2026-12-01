@@ -225,7 +225,7 @@ export function MobileStatsSettingsScreen({
           </h2>
         </div>
         <p className="t-micro" style={{ margin: 0 }}>
-          Quản trị thêm/sửa/xóa danh mục tại Desktop Server (DSK-06).
+          Thêm, sửa hoặc xóa danh mục trên ứng dụng Máy tính.
         </p>
 
         <div className="mob-segmented" role="tablist">
@@ -390,7 +390,7 @@ export function MobileStatsSettingsScreen({
             onClick={onOpenConnectScreen}
           >
             <Wifi size={17} aria-hidden="true" />
-            <span>Đổi / Cấu hình Server (MOB-00)</span>
+            <span>Đổi máy chủ kết nối</span>
           </button>
 
           {!isOfflineReadOnly && (
@@ -430,7 +430,7 @@ export function MobileStatsSettingsScreen({
             }}
           >
             <ShieldAlert size={16} style={{ color: 'var(--status-urgent-base)' }} aria-hidden="true" />
-            <span>Công cụ Kiểm thử Mạng & Sự cố (Demo)</span>
+            <span>Kiểm thử lỗi mạng &amp; sự cố</span>
           </summary>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)', marginTop: 'var(--sp-2)' }}>

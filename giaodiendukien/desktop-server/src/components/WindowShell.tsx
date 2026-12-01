@@ -375,11 +375,11 @@ export function WindowShell({
               type="button"
               className={`btn btn-sm ${showTimeTools ? 'btn-primary' : 'btn-secondary'}`}
               onClick={() => setShowTimeTools((prev) => !prev)}
-              title="Mở/Ẩn thanh chỉnh ngày hệ thống (phục vụ demo FEFO nhảy hạn)"
+              title="Mở/Ẩn thanh điều chỉnh mốc ngày FEFO"
               data-testid="dsk-toggle-time-tools"
             >
               <Clock size={13} />
-              <span>{showTimeTools ? 'Ẩn chỉnh ngày' : 'Chỉnh ngày (Demo)'}</span>
+              <span>{showTimeTools ? 'Ẩn mốc ngày' : 'Mốc ngày'}</span>
             </button>
           ) : null}
 
@@ -733,7 +733,7 @@ export function WindowShell({
                 data-testid="dsk-tray-toggle-btn"
               >
                 <Radio size={12} />
-                <span>Khay hệ thống (DSK-M06)</span>
+                <span>Khay hệ thống</span>
               </button>
               <span className="statusbar-sep" aria-hidden="true" />
               <button
