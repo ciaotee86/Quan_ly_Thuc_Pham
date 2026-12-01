@@ -76,6 +76,7 @@ export function FoodDetailScreen({
 
   const { item, transactions, matching_recipes } = detail;
   const isCancelled = item.status === 'Đã hủy';
+  const isOutOfStock = item.status === 'Đã hết' || item.current_quantity <= 0;
   const stockBadgeClass = getStockStatusBadgeClass(item.status, item.is_low_stock);
   const stockLabel = getStockStatusLabel(item.status, item.is_low_stock);
   const expiryBadgeClass = getExpiryBadgeClass(item.days_remaining, warningDaysThreshold);
@@ -140,7 +141,7 @@ export function FoodDetailScreen({
               type="button"
               className="btn btn-secondary"
               style={{ minHeight: 38, padding: '0 10px', fontSize: 13 }}
-              disabled={isOfflineReadOnly}
+              disabled={isOfflineReadOnly || isOutOfStock}
               data-testid="mob-detail-edit-btn"
               onClick={() => onOpenEditForm(item)}
             >
@@ -207,7 +208,7 @@ export function FoodDetailScreen({
               type="button"
               className="btn btn-secondary"
               style={{ minHeight: 38, padding: '0 10px', fontSize: 13 }}
-              disabled={isOfflineReadOnly}
+              disabled={isOfflineReadOnly || isOutOfStock}
               data-testid="mob-detail-move-btn"
               onClick={() => onOpenMoveSheet(item)}
             >
@@ -249,7 +250,7 @@ export function FoodDetailScreen({
               type="button"
               className="btn btn-danger"
               style={{ minHeight: 40, fontSize: 13 }}
-              disabled={isOfflineReadOnly}
+              disabled={isOfflineReadOnly || isOutOfStock}
               data-testid="mob-detail-cancel-btn"
               onClick={() => onOpenLiquidateDialog(item)}
             >
@@ -324,13 +325,13 @@ export function FoodDetailScreen({
             data-testid="mob-detail-restock-btn"
             onClick={() => onOpenStockSheet(item, 'restock')}
           >
-            Nhập / Kiểm kê
+            {isOutOfStock ? 'Nhập thêm' : 'Nhập / Kiểm kê'}
           </button>
           <button
             type="button"
             className="btn btn-primary"
             style={{ flex: 1 }}
-            disabled={isOfflineReadOnly || item.current_quantity <= 0}
+            disabled={isOfflineReadOnly || isOutOfStock}
             data-testid="mob-detail-stock-btn"
             onClick={() => onOpenStockSheet(item, 'use')}
           >

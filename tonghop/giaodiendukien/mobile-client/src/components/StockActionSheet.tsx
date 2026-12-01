@@ -61,7 +61,8 @@ export function StockActionSheet({
 
   useEffect(() => {
     if (!target) return;
-    const initialMode = target.initialMode;
+    const isOutOfStock = target.item.status === 'Đã hết' || target.item.current_quantity <= 0;
+    const initialMode: StockMode = isOutOfStock ? 'restock' : target.initialMode;
     const current = target.item.current_quantity;
     setMode(initialMode);
     setDisplayedCurrentQty(current);
@@ -96,6 +97,7 @@ export function StockActionSheet({
   if (!target) return null;
 
   const { item } = target;
+  const isOutOfStock = item.status === 'Đã hết' || item.current_quantity <= 0;
   const step = getStepForUnit(item.unit_name);
   const numericAmount = Number(amountInput);
   const validNumber = Number.isFinite(numericAmount);
@@ -229,7 +231,7 @@ export function StockActionSheet({
               type="button"
               role="tab"
               aria-selected={mode === 'use'}
-              disabled={item.status === 'Đã hủy'}
+              disabled={item.status === 'Đã hủy' || isOutOfStock}
               className="mob-segment-btn"
               data-testid="mob-stock-tab-use"
               onClick={() => handleModeSwitch('use')}
@@ -251,7 +253,7 @@ export function StockActionSheet({
               type="button"
               role="tab"
               aria-selected={mode === 'adjust'}
-              disabled={item.status === 'Đã hủy'}
+              disabled={item.status === 'Đã hủy' || isOutOfStock}
               className="mob-segment-btn"
               data-testid="mob-stock-tab-adjust"
               onClick={() => handleModeSwitch('adjust')}

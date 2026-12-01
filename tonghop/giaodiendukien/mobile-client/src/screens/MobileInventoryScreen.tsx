@@ -13,6 +13,7 @@ import {
   getStockStatusLabel,
 } from '../domain/food-lot-presentation';
 import { FoodCategoryIcon } from '../components/FoodCategoryIcon';
+import { PaginationBar, usePagination } from '../components/PaginationBar';
 
 interface MobileInventoryScreenProps {
   items: FoodLotView[];
@@ -80,6 +81,7 @@ export function MobileInventoryScreen({
     }
     return true;
   });
+  const invPagination = usePagination(displayedItems, 8);
 
   return (
     <main className="mob-main-scroll" data-testid="mob-screen-MOB-02">
@@ -287,7 +289,7 @@ export function MobileInventoryScreen({
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' }}>
-          {displayedItems.map((lot) => {
+          {invPagination.pagedItems.map((lot) => {
             const stockBadgeClass = getStockStatusBadgeClass(lot.status, lot.is_low_stock);
             const stockLabel = getStockStatusLabel(lot.status, lot.is_low_stock);
             const expiryBadgeClass = getExpiryBadgeClass(lot.days_remaining, warningDaysThreshold);
@@ -360,7 +362,7 @@ export function MobileInventoryScreen({
                     >
                       Dùng
                     </button>
-                  ) : lot.status === 'Đã hết' ? (
+                  ) : lot.status === 'Đã hết' || (lot.status !== 'Đã hủy' && lot.current_quantity <= 0) ? (
                     <button
                       type="button"
                       className="btn btn-secondary"
@@ -378,6 +380,14 @@ export function MobileInventoryScreen({
               </article>
             );
           })}
+          <PaginationBar
+            page={invPagination.page}
+            totalPages={invPagination.totalPages}
+            totalItems={invPagination.totalItems}
+            startIndex={invPagination.startIndex}
+            endIndex={invPagination.endIndex}
+            onPageChange={invPagination.setPage}
+          />
         </div>
       )}
     </main>

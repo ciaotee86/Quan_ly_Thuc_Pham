@@ -23,6 +23,7 @@ import {
 } from '../domain/food-lot-presentation';
 import { BrandLogo } from '../components/BrandLogo';
 import { FoodCategoryIcon } from '../components/FoodCategoryIcon';
+import { PaginationBar, usePagination } from '../components/PaginationBar';
 
 interface HomeFefoScreenProps {
   items: FefoRecommendationItem[];
@@ -80,6 +81,7 @@ export function HomeFefoScreen({
     areaCounts?.fridge ?? items.filter((i) => i.area_type === 'Trong tủ lạnh').length;
   const outsideCount =
     areaCounts?.outside ?? items.filter((i) => i.area_type === 'Ngoài tủ lạnh').length;
+  const fefoPagination = usePagination(items, 8);
 
   const togglePriority = (priority: FefoPriorityLevel) => {
     onChangeFilter(selectedArea, selectedPriority === priority ? 'all' : priority);
@@ -373,7 +375,7 @@ export function HomeFefoScreen({
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' }}>
-            {items.map((item) => (
+            {fefoPagination.pagedItems.map((item) => (
               <article
                 key={item.item_id}
                 className="mob-food-card"
@@ -480,6 +482,14 @@ export function HomeFefoScreen({
                 </div>
               </article>
             ))}
+            <PaginationBar
+              page={fefoPagination.page}
+              totalPages={fefoPagination.totalPages}
+              totalItems={fefoPagination.totalItems}
+              startIndex={fefoPagination.startIndex}
+              endIndex={fefoPagination.endIndex}
+              onPageChange={fefoPagination.setPage}
+            />
           </div>
         )}
       </section>
