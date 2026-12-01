@@ -102,6 +102,11 @@ export function WindowShell({
   const isWebClient = roleMode === 'web-client';
   const isServerConsole = roleMode === 'server-console';
   const isLivePort8080 = isLivePythonRuntime();
+  const isCloudHttps =
+    typeof window !== 'undefined' && window.location?.protocol === 'https:';
+  const isEmbeddedDesktopApp =
+    typeof window !== 'undefined' &&
+    Boolean((window as unknown as { pywebview?: unknown }).pywebview);
   const [showTimeTools, setShowTimeTools] = useState<boolean>(() => !isLivePort8080);
   const [liveClock, setLiveClock] = useState<string>(() => {
     try {
@@ -175,17 +180,21 @@ export function WindowShell({
           </button>
           <span className="wb-app-name">
             {isWebClient
-              ? 'Kho Bếp Gia Đình — WEB CLIENT'
+              ? 'Kho Bếp Gia Đình'
               : isServerConsole
-                ? 'Quản lý Thực phẩm Gia đình — SERVER CONSOLE'
+                ? 'Quản trị Máy chủ FEFO'
                 : 'Quản lý Thực phẩm Gia đình — SERVER'}
           </span>
           <span className="wb-prototype-pill" data-testid="dsk-prototype-badge">
-            {isWebClient
-              ? `Kết nối TCP LAN · ${status.system_config.server_ip}:${status.system_config.server_port}`
-              : status.server_version.includes('python-sqlite')
-                ? `Python TCP Socket (Port ${status.system_config.server_port}) • SQLite 3NF (WAL)`
-                : 'Client–Server • CSDL SQLite 3NF Schema'}
+            {isCloudHttps
+              ? isWebClient
+                ? 'Cloud Gia đình · Render + Turso'
+                : 'Render Cloud (HTTPS) • Turso Cloud SQLite'
+              : isWebClient
+                ? `Kết nối LAN · ${status.system_config.server_ip}:${status.system_config.server_port}`
+                : status.server_version.includes('python-sqlite')
+                  ? `TCP Socket (Port ${status.system_config.server_port}) • SQLite 3NF`
+                  : 'Client–Server • CSDL SQLite 3NF Schema'}
           </span>
         </div>
 
@@ -199,7 +208,7 @@ export function WindowShell({
                 title={
                   status.kicked_message || !serverRunning
                     ? 'Đã ngắt kết nối — Bấm để kết nối lại với Server'
-                    : 'Trạng thái kết nối tới Python TCP Server — Bấm để làm mới'
+                    : 'Trạng thái kết nối tới Server — Bấm để làm mới'
                 }
                 data-testid="dsk-listener-pill"
               >
@@ -208,32 +217,25 @@ export function WindowShell({
                   {status.kicked_message
                     ? 'Đã bị ngắt kết nối'
                     : serverRunning
-                      ? `Đã kết nối :${status.system_config.server_port}`
+                      ? isCloudHttps
+                        ? 'Đã kết nối · Cloud'
+                        : `Đã kết nối :${status.system_config.server_port}`
                       : 'Server tạm dừng'}
                 </span>
               </button>
-              <a
-                href="/mobile/"
-                target="_blank"
-                rel="noreferrer"
-                className="wb-chrome-icon-btn"
-                style={{ width: 'auto', padding: '0 8px', gap: 5, fontSize: 11, textDecoration: 'none' }}
-                title="Mở bản Mobile Client"
-              >
-                <Smartphone size={13} />
-                <span>Mobile</span>
-              </a>
-              <a
-                href="/server"
-                target="_blank"
-                rel="noreferrer"
-                className="wb-chrome-icon-btn"
-                style={{ width: 'auto', padding: '0 8px', gap: 5, fontSize: 11, textDecoration: 'none' }}
-                title="Mở giao diện Giám sát & Điều khiển Server riêng"
-              >
-                <Server size={13} />
-                <span>Server Console</span>
-              </a>
+              {!isEmbeddedDesktopApp ? (
+                <a
+                  href="/mobile/"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="wb-chrome-icon-btn"
+                  style={{ width: 'auto', padding: '0 8px', gap: 5, fontSize: 11, textDecoration: 'none', whiteSpace: 'nowrap' }}
+                  title="Mở bản Mobile Client"
+                >
+                  <Smartphone size={13} />
+                  <span>Mobile</span>
+                </a>
+              ) : null}
             </>
           ) : (
             <>
@@ -247,30 +249,32 @@ export function WindowShell({
                 <span className={`status-dot ${serverRunning ? 'dot-live' : 'dot-stopped'}`} />
                 <span className="mono-num">
                   {serverRunning
-                    ? `Listening :${status.system_config.server_port} | ${activeClients} Clients`
+                    ? isCloudHttps
+                      ? `Cloud Online | ${activeClients} Clients`
+                      : `Listening :${status.system_config.server_port} | ${activeClients} Clients`
                     : 'Server Stopped'}
                 </span>
               </button>
 
-              {isServerConsole ? (
+              {isServerConsole && !isEmbeddedDesktopApp ? (
                 <>
                   <a
                     href="/"
                     target="_blank"
                     rel="noreferrer"
                     className="wb-chrome-icon-btn"
-                    style={{ width: 'auto', padding: '0 8px', gap: 5, fontSize: 11, textDecoration: 'none' }}
+                    style={{ width: 'auto', padding: '0 8px', gap: 5, fontSize: 11, textDecoration: 'none', whiteSpace: 'nowrap' }}
                     title="Mở Web Client cho người dùng máy tính"
                   >
                     <Monitor size={13} />
-                    <span>Web Client</span>
+                    <span>Client</span>
                   </a>
                   <a
                     href="/mobile/"
                     target="_blank"
                     rel="noreferrer"
                     className="wb-chrome-icon-btn"
-                    style={{ width: 'auto', padding: '0 8px', gap: 5, fontSize: 11, textDecoration: 'none' }}
+                    style={{ width: 'auto', padding: '0 8px', gap: 5, fontSize: 11, textDecoration: 'none', whiteSpace: 'nowrap' }}
                     title="Mở Mobile Client"
                   >
                     <Smartphone size={13} />

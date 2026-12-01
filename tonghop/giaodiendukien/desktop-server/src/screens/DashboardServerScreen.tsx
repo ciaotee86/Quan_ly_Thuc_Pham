@@ -165,17 +165,25 @@ export function DashboardServerScreen({
         </div>
 
         {/* 4 Server-focused KPI Tiles */}
+        {(() => {
+          const isHttpsCloud =
+            typeof window !== 'undefined' && window.location?.protocol === 'https:';
+          const publicBase = isHttpsCloud
+            ? window.location.origin
+            : `http://${status.system_config.server_ip}:${status.system_config.server_port}`;
+          return (
+        <>
         <div className="kpi-grid">
           <div className="hairline-card kpi-tile">
             <div className="kpi-top">
-              <span className="kpi-label">Trạng thái TCP Listener</span>
+              <span className="kpi-label">{isHttpsCloud ? 'Trạng thái Cloud Server' : 'Trạng thái TCP Listener'}</span>
               <Radio size={16} className={serverRunning ? 'kpi-icon-teal' : 'kpi-icon-red'} />
             </div>
             <div className="kpi-num kpi-value" style={{ fontSize: 22 }}>
-              {serverRunning ? `Listening :${status.system_config.server_port}` : 'Stopped'}
+              {serverRunning ? (isHttpsCloud ? 'Online (HTTPS)' : `Listening :${status.system_config.server_port}`) : 'Stopped'}
             </div>
             <div className="kpi-sub mono-num">
-              <span>LAN {status.system_config.server_ip}:{status.system_config.server_port} · PIN {status.system_config.pairing_pin}</span>
+              <span>{isHttpsCloud ? `${window.location.hostname} · PIN ${status.system_config.pairing_pin}` : `LAN ${status.system_config.server_ip}:${status.system_config.server_port} · PIN ${status.system_config.pairing_pin}`}</span>
             </div>
           </div>
 
@@ -186,13 +194,13 @@ export function DashboardServerScreen({
             </div>
             <div className="kpi-num kpi-value">{activeClients.length}</div>
             <div className="kpi-sub">
-              <span>Chỉ tính Web Client (PC) & Mobile Client (SSE)</span>
+              <span>Chỉ tính PC Client (.EXE / Web) &amp; Mobile (.APK)</span>
             </div>
           </div>
 
           <div className="hairline-card kpi-tile">
             <div className="kpi-top">
-              <span className="kpi-label">CSDL SQLite 3NF (WAL)</span>
+              <span className="kpi-label">{isHttpsCloud ? 'CSDL Turso Cloud SQLite' : 'CSDL SQLite 3NF (WAL)'}</span>
               <Database size={16} className={dbHealthy ? 'kpi-icon-teal' : 'kpi-icon-red'} />
             </div>
             <div className="kpi-num kpi-value" style={{ fontSize: 22 }}>
@@ -212,7 +220,7 @@ export function DashboardServerScreen({
             onClick={() => onNavigate('DSK-07')}
           >
             <div className="kpi-top">
-              <span className="kpi-label">Mốc ngày & Cấu hình</span>
+              <span className="kpi-label">Mốc ngày &amp; Cấu hình</span>
               <Activity size={16} className="kpi-icon-amber" />
             </div>
             <div className="kpi-num kpi-value mono-num" style={{ fontSize: 22 }}>
@@ -220,7 +228,7 @@ export function DashboardServerScreen({
             </div>
             <div className="kpi-sub">
               <ArrowUpRight size={13} />
-              <span>Quản trị Snapshot, Quick Reset & Ngưỡng FEFO</span>
+              <span>Quản trị Snapshot, Quick Reset &amp; Ngưỡng FEFO</span>
             </div>
           </button>
         </div>
@@ -234,7 +242,7 @@ export function DashboardServerScreen({
                   Thiết bị Client đang kết nối ({status.connected_clients.length})
                 </h2>
                 <p className="t-meta">
-                  Danh sách thời gian thực các máy tính (Web Client) và điện thoại (Mobile Client) đang kết nối qua mạng LAN
+                  Danh sách thời gian thực các máy tính (PC App) và điện thoại (Android APK) đang kết nối
                 </p>
               </div>
               <button
@@ -255,28 +263,32 @@ export function DashboardServerScreen({
                   port={status.system_config.server_port}
                   pin={status.system_config.pairing_pin}
                   wifiSsid={status.wifi_ssid}
-                  size={128}
+                  size={120}
                 />
                 <div className="qr-info-col">
                   <div className="t-card-title">
-                    Kết nối nhanh cùng mạng {status.wifi_ssid ? `Wi-Fi "${status.wifi_ssid}"` : 'Wi-Fi / LAN'}
+                    {isHttpsCloud
+                      ? 'Kết nối Cloud Gia đình (4G/5G & mọi Wi-Fi)'
+                      : `Kết nối nhanh cùng mạng ${status.wifi_ssid ? `Wi-Fi "${status.wifi_ssid}"` : 'Wi-Fi / LAN'}`}
                   </div>
                   <div className="t-meta">
-                    Đường dẫn tự động cập nhật theo IP mạng Wi-Fi hiện tại của máy chủ (không cần tải lại trang):
+                    {isHttpsCloud
+                      ? 'Cả gia đình mở App PC (.exe) hoặc App Android (.apk) đều tự động kết nối vào địa chỉ này:'
+                      : 'Đường dẫn tự động cập nhật theo IP mạng Wi-Fi hiện tại của máy chủ:'}
                   </div>
                   <div className="qr-kv-list mono-num">
-                    <span>Web Client (PC): http://{status.system_config.server_ip}:{status.system_config.server_port}/</span>
-                    <span>Mobile Client: http://{status.system_config.server_ip}:{status.system_config.server_port}/mobile/</span>
+                    <span><strong>Client (PC):</strong> {publicBase}/</span>
+                    <span><strong>Mobile:</strong> {publicBase}/mobile/</span>
                     <span>
-                      Tải App Android (APK):{' '}
+                      <strong>Tải App Android (APK):</strong>{' '}
                       <a
-                        href={`http://${status.system_config.server_ip}:${status.system_config.server_port}/download/FEFO-Mobile.apk`}
+                        href={`${publicBase}/download/FEFO-Mobile.apk`}
                         style={{ color: 'var(--accent)', fontWeight: 600, textDecoration: 'underline' }}
                       >
-                        http://{status.system_config.server_ip}:{status.system_config.server_port}/download/FEFO-Mobile.apk
+                        {publicBase}/download/FEFO-Mobile.apk
                       </a>
                     </span>
-                    <span>Pairing PIN: {status.system_config.pairing_pin}</span>
+                    <span><strong>Pairing PIN:</strong> {status.system_config.pairing_pin}</span>
                   </div>
                 </div>
               </div>
@@ -437,6 +449,9 @@ export function DashboardServerScreen({
             </details>
           </section>
         </div>
+        </>
+          );
+        })()}
       </div>
     );
   }

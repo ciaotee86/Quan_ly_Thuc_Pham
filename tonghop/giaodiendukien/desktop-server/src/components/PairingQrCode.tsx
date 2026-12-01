@@ -10,7 +10,10 @@ interface PairingQrCodeProps {
 }
 
 export function PairingQrCode({ ip, port, pin, wifiSsid, size = 148 }: PairingQrCodeProps) {
-  const mobileUrl = `http://${ip}:${port}/mobile/?autoconnect=1&pin=${encodeURIComponent(pin)}`;
+  const isHttpsCloud = typeof window !== 'undefined' && window.location?.protocol === 'https:';
+  const mobileUrl = isHttpsCloud
+    ? `${window.location.origin}/mobile/?autoconnect=1&pin=${encodeURIComponent(pin)}`
+    : `http://${ip}:${port}/mobile/?autoconnect=1&pin=${encodeURIComponent(pin)}`;
 
   const qrMatrix = useMemo(() => {
     const qr = QRCode.create(mobileUrl, { errorCorrectionLevel: 'M' });
@@ -52,32 +55,16 @@ export function PairingQrCode({ ip, port, pin, wifiSsid, size = 148 }: PairingQr
           />
         ))}
       </svg>
-      <div className="qr-caption mono-num">
-        {ip}:{port} · PIN {pin}
+      <div className="qr-caption mono-num" style={{ textAlign: 'center', wordBreak: 'break-all' }}>
+        {typeof window !== 'undefined' && window.location?.protocol === 'https:'
+          ? `${window.location.hostname} · PIN ${pin}`
+          : `${ip}:${port} · PIN ${pin}`}
       </div>
       {wifiSsid ? (
-        <div style={{ marginTop: 4, fontSize: 11, fontWeight: 600, color: '#0369a1' }}>
-          📶 Wi-Fi đang kết nối: {wifiSsid}
+        <div style={{ marginTop: 2, fontSize: 11, fontWeight: 600, color: '#0369a1', textAlign: 'center' }}>
+          {wifiSsid}
         </div>
       ) : null}
-      <div style={{ marginTop: 6, textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 4 }}>
-        <a
-          href="/mobile/"
-          target="_blank"
-          rel="noreferrer"
-          style={{ fontSize: 12, fontWeight: 600, color: '#0f766e', textDecoration: 'underline' }}
-        >
-          📱 Mobile Client: http://{ip}:{port}/mobile/
-        </a>
-        <a
-          href="/"
-          target="_blank"
-          rel="noreferrer"
-          style={{ fontSize: 11, fontWeight: 500, color: '#334155', textDecoration: 'underline' }}
-        >
-          💻 Web Client (PC): http://{ip}:{port}/
-        </a>
-      </div>
     </div>
   );
 }
