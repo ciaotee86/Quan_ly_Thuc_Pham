@@ -44,8 +44,8 @@ _ACTIVE_PORT = PORT
 BACKLOG = 50
 RECV_SIZE = 4096
 MAX_HEADER_BYTES = 64 * 1024
-MAX_BODY_BYTES = 1024 * 1024
-CLIENT_TIMEOUT_SECONDS = 20
+MAX_BODY_BYTES = 4 * 1024 * 1024
+CLIENT_TIMEOUT_SECONDS = 25
 SSE_HEARTBEAT_SECONDS = 15.0
 
 LOGGER = logging.getLogger("food_management.tcp_server")
@@ -381,6 +381,14 @@ def _summarize_api_trace(
         return "Điều khiển Runtime Server (Listener/DB/Fault)"
     if path == "/api/system/disconnect-client":
         return f"Ngắt phiên kết nối client_id={payload.get('client_id', '?')}"
+    if path == "/api/ai/scan":
+        if isinstance(result, dict) and result.get("recognized"):
+            fields = result.get("suggested_fields") or {}
+            fname = fields.get("food_name") or "Thực phẩm"
+            conf = int(round(float(result.get("confidence") or 0) * 100))
+            return f"Client gửi ảnh lên Server -> Gemini AI Vision nhận diện '{fname}' ({conf}%)"
+        err = result.get("error_message") if isinstance(result, dict) else ""
+        return f"Client gửi ảnh lên Server -> AI Vision chưa đọc được ({err or 'ảnh mờ'})"
     if path.startswith("/api/catalogs/") or path.startswith("/api/recipes/"):
         return f"Client gửi lên Server -> Đã ghi CSDL: Cập nhật danh mục/công thức ({path}) -> Phát sóng SSE"
     return f"Xử lý {method} {path} -> HTTP {status}"
@@ -1081,6 +1089,7 @@ def _dispatch(
         "/api/system/disconnect-client": "POST",
         "/api/system/snapshot": "POST",
         "/api/system/reset": "POST",
+        "/api/ai/scan": "POST",
     }
     expected_method = route_methods.get(path)
     if expected_method is None:
@@ -1320,6 +1329,19 @@ def _dispatch(
         function = _find_service(services, ("quick_reset",))
         result = _call_with_payload(function, payload)
         _publish_inventory_update(services, "system_reset", result, payload, req_headers)
+        return HTTPStatus.OK, result
+
+    if path == "/api/ai/scan":
+        function = _find_service(services, ("scan_food_image",))
+        image_b64 = str(payload.get("image_base64") or "").strip()
+        if not image_b64:
+            raise HttpRequestError("Thiếu trường image_base64 để nhận diện AI Vision.")
+        result = function(
+            image_base64=image_b64,
+            mime_type=str(payload.get("mime_type") or payload.get("image_mime_type") or "image/jpeg"),
+            file_name=str(payload.get("file_name") or ""),
+            system_date=payload.get("system_date"),
+        )
         return HTTPStatus.OK, result
 
     return HTTPStatus.NOT_FOUND, {"error": "Không tìm thấy API.", "path": path}

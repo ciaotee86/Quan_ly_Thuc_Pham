@@ -1,10 +1,11 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
 import { AlertCircle, Camera, CheckCircle2, Image as ImageIcon, Sparkles, X } from 'lucide-react';
-import type {
-  AiScanPreset,
-  AiScanResult,
-  CatalogBundle,
-  ServerResponse,
+import {
+  compressImageFileToBase64,
+  type AiScanPreset,
+  type AiScanResult,
+  type CatalogBundle,
+  type ServerResponse,
 } from '@food-mgmt/shared-sim';
 import { formatIsoDateShort } from '../domain/food-lot-presentation';
 
@@ -18,6 +19,8 @@ interface AiScanSheetProps {
     preset_id?: string;
     file_name?: string;
     simulated_blur?: boolean;
+    image_base64?: string;
+    image_mime_type?: string;
   }) => Promise<ServerResponse<AiScanResult>>;
   onApplyResult: (result: AiScanResult) => void;
   onFallbackManual: () => void;
@@ -38,6 +41,9 @@ export function AiScanSheet({
     () => presets[0]?.preset_id ?? 'preset-thit-ba-roi',
   );
   const [uploadedFileName, setUploadedFileName] = useState<string>('');
+  const [uploadedBase64, setUploadedBase64] = useState<string>('');
+  const [uploadedMimeType, setUploadedMimeType] = useState<string>('image/jpeg');
+  const [uploadedPreviewUrl, setUploadedPreviewUrl] = useState<string>('');
   const [isScanning, setIsScanning] = useState(false);
   const [scanResult, setScanResult] = useState<AiScanResult | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -46,6 +52,9 @@ export function AiScanSheet({
     if (open) {
       setSelectedPresetId(presets[0]?.preset_id ?? 'preset-thit-ba-roi');
       setUploadedFileName('');
+      setUploadedBase64('');
+      setUploadedMimeType('image/jpeg');
+      setUploadedPreviewUrl('');
       setScanResult(null);
       setScanError(null);
       setIsScanning(false);
@@ -56,18 +65,27 @@ export function AiScanSheet({
 
   const activePreset = presets.find((p) => p.preset_id === selectedPresetId) ?? presets[0];
 
-  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
-    if (file) {
-      setUploadedFileName(file.name);
-      setScanResult(null);
-      setScanError(null);
+    if (!file) return;
+    setUploadedFileName(file.name);
+    setScanResult(null);
+    setScanError(null);
+    try {
+      const compressed = await compressImageFileToBase64(file, 1024, 0.82);
+      setUploadedBase64(compressed.base64);
+      setUploadedMimeType(compressed.mimeType);
+      setUploadedPreviewUrl(compressed.previewDataUrl);
+    } catch {
+      setUploadedBase64('');
+      setUploadedPreviewUrl('');
+      setScanError('Không thể đọc tệp ảnh đã chọn.');
     }
   };
 
   const handleRunScan = async () => {
     if (isOfflineReadOnly) {
-      setScanError('Cần kết nối Desktop Server để gửi ảnh nhận diện AI Vision.');
+      setScanError('Cần kết nối Server để gửi ảnh nhận diện AI Vision.');
       return;
     }
 
@@ -77,7 +95,11 @@ export function AiScanSheet({
 
     try {
       const payload = uploadedFileName
-        ? { file_name: uploadedFileName }
+        ? {
+            file_name: uploadedFileName,
+            image_base64: uploadedBase64 || undefined,
+            image_mime_type: uploadedMimeType,
+          }
         : {
             preset_id: selectedPresetId,
             simulated_blur: activePreset?.source_type === 'blurry',
@@ -131,6 +153,53 @@ export function AiScanSheet({
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-3)' }}>
+          {/* Real Camera / Gallery Picker (Gemini Vision via Server) */}
+          <div className="mob-field">
+            <label htmlFor="mob-ai-real-file-input" className="mob-field-label">
+              Chụp ảnh bao bì / Hóa đơn thật (Gemini Vision)
+            </label>
+            <label
+              htmlFor="mob-ai-real-file-input"
+              className="btn btn-secondary btn-fixed-full"
+              style={{ cursor: 'pointer' }}
+            >
+              <Camera size={17} aria-hidden="true" />
+              <span>{uploadedFileName ? `Đã chọn: ${uploadedFileName.slice(0, 22)}` : 'Chụp Camera hoặc Chọn ảnh từ máy'}</span>
+            </label>
+            <input
+              id="mob-ai-real-file-input"
+              type="file"
+              accept="image/*"
+              capture="environment"
+              style={{ display: 'none' }}
+              onChange={(e) => void handleFileChange(e)}
+            />
+            {uploadedPreviewUrl && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 6 }}>
+                <img
+                  src={uploadedPreviewUrl}
+                  alt="Ảnh đã chọn"
+                  style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 8, border: '1px solid var(--border-hairline)' }}
+                />
+                <div style={{ flex: 1 }}>
+                  <div className="t-micro" style={{ fontWeight: 600 }}>{uploadedFileName}</div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ minHeight: 28, padding: '0 6px', fontSize: 12 }}
+                    onClick={() => {
+                      setUploadedFileName('');
+                      setUploadedBase64('');
+                      setUploadedPreviewUrl('');
+                    }}
+                  >
+                    Bỏ ảnh này
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Source Switch */}
           <div className="mob-segmented" role="tablist">
             <button
@@ -141,7 +210,7 @@ export function AiScanSheet({
               onClick={() => setCaptureSource('camera')}
             >
               <Camera size={16} aria-hidden="true" />
-              <span>Chụp ảnh (Mô phỏng)</span>
+              <span>Ảnh mẫu thử nhanh</span>
             </button>
             <button
               type="button"
@@ -157,7 +226,7 @@ export function AiScanSheet({
 
           {/* Preset selector (4 presets including blurry receipt failure case) */}
           <div className="mob-field">
-            <span className="mob-field-label">Chọn mẫu ảnh quét thử nghiệm (4 kịch bản)</span>
+            <span className="mob-field-label">Hoặc chọn mẫu thử nghiệm nhanh (4 kịch bản)</span>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-2)' }}>
               {presets.map((preset) => {
                 const isSelected = !uploadedFileName && selectedPresetId === preset.preset_id;
@@ -178,6 +247,8 @@ export function AiScanSheet({
                     }}
                     onClick={() => {
                       setUploadedFileName('');
+                      setUploadedBase64('');
+                      setUploadedPreviewUrl('');
                       setSelectedPresetId(preset.preset_id);
                       setScanResult(null);
                       setScanError(null);
@@ -200,11 +271,11 @@ export function AiScanSheet({
             </div>
           </div>
 
-          {/* Optional real file picker when in gallery mode or anytime */}
+          {/* Optional real file picker when in gallery mode */}
           {captureSource === 'gallery' && (
             <div className="mob-field">
               <label htmlFor="mob-ai-file-input" className="mob-field-label">
-                Hoặc chọn tệp ảnh từ thiết bị
+                Chọn tệp ảnh từ Thư viện
               </label>
               <input
                 id="mob-ai-file-input"
@@ -212,11 +283,8 @@ export function AiScanSheet({
                 accept="image/*"
                 className="mob-input"
                 style={{ padding: 8 }}
-                onChange={handleFileChange}
+                onChange={(e) => void handleFileChange(e)}
               />
-              {uploadedFileName && (
-                <span className="t-micro">Tệp đã chọn: {uploadedFileName}</span>
-              )}
             </div>
           )}
 

@@ -87,6 +87,60 @@ export function getPythonApiBase(): string {
   return window.location.origin;
 }
 
+export async function compressImageFileToBase64(
+  file: File,
+  maxDim = 1024,
+  quality = 0.82,
+): Promise<{ base64: string; mimeType: string; previewDataUrl: string }> {
+  const readAsDataUrl = (): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => reject(new Error('Không thể đọc tệp ảnh.'));
+      reader.readAsDataURL(file);
+    });
+
+  const rawDataUrl = await readAsDataUrl();
+  const fallbackMime = file.type || 'image/jpeg';
+
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    const rawB64 = rawDataUrl.includes(',') ? rawDataUrl.split(',', 2)[1] : rawDataUrl;
+    return { base64: rawB64, mimeType: fallbackMime, previewDataUrl: rawDataUrl };
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const targetW = Math.max(1, Math.round((img.width || 1) * scale));
+        const targetH = Math.max(1, Math.round((img.height || 1) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          const rawB64 = rawDataUrl.includes(',') ? rawDataUrl.split(',', 2)[1] : rawDataUrl;
+          resolve({ base64: rawB64, mimeType: fallbackMime, previewDataUrl: rawDataUrl });
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const compressedUrl = canvas.toDataURL('image/jpeg', quality);
+        const b64 = compressedUrl.includes(',') ? compressedUrl.split(',', 2)[1] : compressedUrl;
+        resolve({ base64: b64, mimeType: 'image/jpeg', previewDataUrl: compressedUrl });
+      } catch {
+        const rawB64 = rawDataUrl.includes(',') ? rawDataUrl.split(',', 2)[1] : rawDataUrl;
+        resolve({ base64: rawB64, mimeType: fallbackMime, previewDataUrl: rawDataUrl });
+      }
+    };
+    img.onerror = () => {
+      const rawB64 = rawDataUrl.includes(',') ? rawDataUrl.split(',', 2)[1] : rawDataUrl;
+      resolve({ base64: rawB64, mimeType: fallbackMime, previewDataUrl: rawDataUrl });
+    };
+    img.src = rawDataUrl;
+  });
+}
+
 export async function pythonApiRequest<T = Record<string, unknown>>(
   method: 'GET' | 'POST',
   path: string,

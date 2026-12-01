@@ -1031,7 +1031,13 @@ export function useMobileClient() {
   }, [aiPresets]);
 
   const runAiScan = useCallback(
-    async (payload: { preset_id?: string; file_name?: string; simulated_blur?: boolean }) => {
+    async (payload: {
+      preset_id?: string;
+      file_name?: string;
+      simulated_blur?: boolean;
+      image_base64?: string;
+      image_mime_type?: string;
+    }) => {
       return transport.request('SCAN_FOOD_IMAGE', payload);
     },
     [transport],

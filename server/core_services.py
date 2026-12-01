@@ -13,6 +13,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Union
 
+from server.ai_vision import analyze_food_image, is_ai_vision_configured
 from server.models import (
     CatalogModel,
     FoodInventoryModel,
@@ -57,6 +58,7 @@ def _format_status_from_cfg(cfg: Dict[str, Any]) -> Dict[str, Any]:
         "min_quantity_default": cfg["min_quantity_default"],
         "pairing_pin": cfg["pairing_pin"],
         "timezone": cfg["timezone"],
+        "ai_vision_configured": is_ai_vision_configured(),
     }
 
 
@@ -388,3 +390,21 @@ def save_recipe(
 
 def delete_recipe(recipe_id: int) -> Dict[str, Any]:
     return _recipe_model.delete_recipe(recipe_id=int(recipe_id))
+
+
+def scan_food_image(
+    image_base64: str,
+    mime_type: str = "image/jpeg",
+    file_name: str = "",
+    system_date: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Scan a real food label or grocery receipt image via Server-side Gemini Vision."""
+    catalogs = _catalog_model.get_catalogs()
+    ref_date = system_date or _config_model.get_simulation_date()
+    return analyze_food_image(
+        image_base64=image_base64,
+        mime_type=mime_type,
+        file_name=file_name,
+        catalogs=catalogs,
+        effective_date=ref_date,
+    )

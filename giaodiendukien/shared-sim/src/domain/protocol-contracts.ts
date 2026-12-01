@@ -193,6 +193,8 @@ export interface ScanFoodImagePayload {
   preset_id?: string;
   file_name?: string;
   simulated_blur?: boolean;
+  image_base64?: string;
+  image_mime_type?: string;
 }
 
 export interface CheckDuplicatePayload {

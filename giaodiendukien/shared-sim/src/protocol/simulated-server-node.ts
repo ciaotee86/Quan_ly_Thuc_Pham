@@ -1459,6 +1459,46 @@ export class SimulatedServerNode {
         }
       }
 
+      if (action === 'SCAN_FOOD_IMAGE') {
+        const sp = payload as ProtocolRequestMap['SCAN_FOOD_IMAGE']['req'];
+        if (sp?.image_base64 && !sp.simulated_blur) {
+          const aiRes = await pythonApiRequest<{
+            recognized?: boolean;
+            confidence?: number;
+            source_label?: string;
+            raw_ocr_lines?: string[];
+            suggested_fields?: ProtocolRequestMap['SCAN_FOOD_IMAGE']['res']['suggested_fields'];
+            error_message?: string;
+          }>('POST', '/api/ai/scan', {
+            image_base64: sp.image_base64,
+            mime_type: sp.image_mime_type || 'image/jpeg',
+            file_name: sp.file_name || '',
+            system_date: resolveEffectiveDate(this.db.system_config),
+            actor_device: caller.device_name,
+          });
+          const elapsed = Math.max(1, Date.now() - startMs);
+          if (!aiRes.ok || !aiRes.data || !aiRes.data.recognized || !aiRes.data.suggested_fields) {
+            const errMsg =
+              aiRes.data?.error_message ||
+              aiRes.error ||
+              'Không thể nhận diện hình ảnh. Vui lòng chụp rõ hơn hoặc nhập tay.';
+            return this.failResponse(
+              { code: 'AI_UNREADABLE', message: errMsg },
+              requestId,
+              elapsed,
+            );
+          }
+          const resultData: ProtocolRequestMap['SCAN_FOOD_IMAGE']['res'] = {
+            recognized: true,
+            confidence: Number(aiRes.data.confidence ?? 0.85),
+            source_label: String(aiRes.data.source_label || 'Gemini Vision'),
+            raw_ocr_lines: Array.isArray(aiRes.data.raw_ocr_lines) ? aiRes.data.raw_ocr_lines : [],
+            suggested_fields: aiRes.data.suggested_fields,
+          };
+          return this.okResponse(resultData as ProtocolRequestMap[A]['res'], requestId, elapsed);
+        }
+      }
+
       if (
         !this.isPythonBackedMutation(action) &&
         caller.client_id !== 'server-console' &&
