@@ -12,22 +12,18 @@ No HTTP/TCP networking and no domain business logic live here.
 from __future__ import annotations
 
 import atexit
+import base64
+import json
 import logging
 import os
 import sqlite3
 import threading
+import urllib.error
+import urllib.request
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 LOGGER = logging.getLogger("food_management.database")
-
-_libsql: Any = None
-for _mod_name in ("libsql", "libsql_experimental"):
-    try:
-        _libsql = __import__(_mod_name)
-        break
-    except Exception:
-        continue
 
 
 class _DictRow(dict):
@@ -64,86 +60,259 @@ def _split_sql_statements(script: str) -> List[str]:
     return statements
 
 
-class _LibsqlCompatCursor:
-    """Wraps a libSQL cursor so fetchone()/fetchall() return sqlite3.Row-compatible dicts."""
+def _normalize_turso_pipeline_url(raw_url: str) -> str:
+    url = raw_url.strip().rstrip("/")
+    if url.startswith("libsql://"):
+        url = "https://" + url[len("libsql://"):]
+    elif not url.startswith("http://") and not url.startswith("https://"):
+        url = "https://" + url
+    if not url.endswith("/v2/pipeline"):
+        url = url + "/v2/pipeline"
+    return url
 
-    def __init__(self, raw_cursor: Any) -> None:
-        self._cur = raw_cursor
 
-    def _columns(self) -> List[str]:
-        desc = getattr(self._cur, "description", None) or ()
-        return [str(col[0]) for col in desc]
+def _encode_hrana_arg(val: Any) -> Dict[str, Any]:
+    if val is None:
+        return {"type": "null"}
+    if isinstance(val, bool):
+        return {"type": "integer", "value": "1" if val else "0"}
+    if isinstance(val, int):
+        return {"type": "integer", "value": str(val)}
+    if isinstance(val, float):
+        return {"type": "float", "value": val}
+    if isinstance(val, (bytes, bytearray)):
+        return {"type": "blob", "base64": base64.b64encode(bytes(val)).decode("ascii")}
+    return {"type": "text", "value": str(val)}
 
-    def _wrap_row(self, row: Any) -> Optional[_DictRow]:
-        if row is None:
-            return None
-        if isinstance(row, _DictRow):
-            return row
-        return _DictRow(self._columns(), tuple(row))
 
-    def execute(self, query: str, params: Any = ()) -> "_LibsqlCompatCursor":
-        if params:
-            self._cur.execute(query, tuple(params))
-        else:
-            self._cur.execute(query)
+def _decode_hrana_cell(cell: Dict[str, Any]) -> Any:
+    t = cell.get("type")
+    if t == "null" or t is None:
+        return None
+    if t == "integer":
+        return int(cell["value"])
+    if t == "float":
+        return float(cell["value"])
+    if t == "blob":
+        return base64.b64decode(cell.get("base64", ""))
+    return cell.get("value")
+
+
+def _raise_turso_error(message: str) -> None:
+    upper = message.upper()
+    if (
+        "CONSTRAINT" in upper
+        or "UNIQUE" in upper
+        or "FOREIGN KEY" in upper
+        or "CHECK" in upper
+        or "NOT NULL" in upper
+    ):
+        raise sqlite3.IntegrityError(message)
+    raise sqlite3.OperationalError(message)
+
+
+class _TursoHttpCursor:
+    """sqlite3.Cursor-compatible wrapper executing statements over Turso Hrana HTTP v2."""
+
+    def __init__(self, conn: "_TursoHttpConnection") -> None:
+        self._conn = conn
+        self._rows: List[_DictRow] = []
+        self._idx: int = 0
+        self.lastrowid: Optional[int] = None
+        self.rowcount: int = -1
+        self.description: Optional[List[Tuple[str, None, None, None, None, None, None]]] = None
+
+    def execute(self, query: str, params: Any = ()) -> "_TursoHttpCursor":
+        result = self._conn._execute_single(query, params)
+        cols = [str(c.get("name") or f"col_{i}") for i, c in enumerate(result.get("cols") or [])]
+        self.description = [(c, None, None, None, None, None, None) for c in cols] if cols else None
+        raw_rows = result.get("rows") or []
+        self._rows = [
+            _DictRow(cols, tuple(_decode_hrana_cell(cell) for cell in row))
+            for row in raw_rows
+        ]
+        self._idx = 0
+        raw_rowid = result.get("last_insert_rowid")
+        self.lastrowid = int(raw_rowid) if raw_rowid is not None else None
+        affected = result.get("affected_row_count")
+        self.rowcount = int(affected) if affected is not None else -1
         return self
 
     def fetchone(self) -> Optional[_DictRow]:
-        return self._wrap_row(self._cur.fetchone())
+        if self._idx >= len(self._rows):
+            return None
+        row = self._rows[self._idx]
+        self._idx += 1
+        return row
 
     def fetchall(self) -> List[_DictRow]:
-        rows = self._cur.fetchall() or []
-        cols = self._columns()
-        return [_DictRow(cols, tuple(r)) for r in rows]
-
-    @property
-    def lastrowid(self) -> Any:
-        return getattr(self._cur, "lastrowid", None)
-
-    @property
-    def rowcount(self) -> int:
-        return int(getattr(self._cur, "rowcount", -1))
-
-    @property
-    def description(self) -> Any:
-        return getattr(self._cur, "description", None)
+        rest = self._rows[self._idx:]
+        self._idx = len(self._rows)
+        return rest
 
 
-class _LibsqlCompatConnection:
-    """Wraps a Turso libSQL Embedded Replica connection with sqlite3-compatible API."""
+class _TursoHttpConnection:
+    """Pure-Python Turso Cloud SQLite client using official Hrana HTTP v2 (/v2/pipeline).
+
+    Zero native Rust dependencies — works reliably on Render Free and local Python 3.10+.
+    Supports single queries, batched executescript(), and stateful baton transactions.
+    """
 
     is_turso = True
 
-    def __init__(self, raw_conn: Any) -> None:
-        self._conn = raw_conn
+    def __init__(self, sync_url: str, auth_token: str, timeout: float = 12.0) -> None:
+        self._pipeline_url = _normalize_turso_pipeline_url(sync_url)
+        self._auth_token = auth_token
+        self._timeout = timeout
+        self._baton: Optional[str] = None
+        self._sticky_url: Optional[str] = None
 
-    def cursor(self) -> _LibsqlCompatCursor:
-        return _LibsqlCompatCursor(self._conn.cursor())
+    def _post_pipeline(
+        self,
+        requests_list: List[Dict[str, Any]],
+        *,
+        use_baton: bool = False,
+        close_stream: bool = False,
+    ) -> List[Dict[str, Any]]:
+        reqs = list(requests_list)
+        if close_stream:
+            reqs.append({"type": "close"})
 
-    def execute(self, query: str, params: Any = ()) -> _LibsqlCompatCursor:
+        body: Dict[str, Any] = {"requests": reqs}
+        target_url = self._pipeline_url
+        if use_baton and self._baton:
+            body["baton"] = self._baton
+            if self._sticky_url:
+                target_url = self._sticky_url
+
+        encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            target_url,
+            data=encoded,
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {self._auth_token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="ignore")[:300]
+            self._baton = None
+            self._sticky_url = None
+            raise sqlite3.OperationalError(f"Turso HTTP {exc.code}: {detail}") from exc
+        except Exception as exc:
+            self._baton = None
+            self._sticky_url = None
+            raise sqlite3.OperationalError(f"Turso connection error: {exc}") from exc
+
+        if close_stream:
+            self._baton = None
+            self._sticky_url = None
+        elif use_baton:
+            self._baton = payload.get("baton")
+            base_url = payload.get("base_url")
+            if base_url:
+                self._sticky_url = _normalize_turso_pipeline_url(str(base_url))
+
+        results = payload.get("results") or []
+        for item in results:
+            if item.get("type") == "error":
+                err = item.get("error") or {}
+                _raise_turso_error(str(err.get("message") or "Turso SQL execution error"))
+        return results
+
+    def _build_stmt(self, query: str, params: Any = ()) -> Dict[str, Any]:
+        stmt: Dict[str, Any] = {"sql": query}
+        if params:
+            stmt["args"] = [_encode_hrana_arg(p) for p in params]
+        return {"type": "execute", "stmt": stmt}
+
+    def _execute_single(self, query: str, params: Any = ()) -> Dict[str, Any]:
+        upper = query.strip().upper().rstrip(";")
+        if upper in ("BEGIN", "BEGIN TRANSACTION", "BEGIN IMMEDIATE"):
+            self._baton = None
+            self._sticky_url = None
+            results = self._post_pipeline(
+                [self._build_stmt("PRAGMA foreign_keys = ON;"), self._build_stmt("BEGIN TRANSACTION;")],
+                use_baton=True,
+                close_stream=False,
+            )
+            return results[-1].get("response", {}).get("result", {})
+
+        if upper == "COMMIT":
+            if not self._baton:
+                return {}
+            results = self._post_pipeline(
+                [self._build_stmt("COMMIT;")],
+                use_baton=True,
+                close_stream=True,
+            )
+            return results[0].get("response", {}).get("result", {})
+
+        if upper == "ROLLBACK":
+            if not self._baton:
+                return {}
+            results = self._post_pipeline(
+                [self._build_stmt("ROLLBACK;")],
+                use_baton=True,
+                close_stream=True,
+            )
+            return results[0].get("response", {}).get("result", {})
+
+        in_tx = self._baton is not None
+        reqs = [self._build_stmt(query, params)]
+        if not in_tx:
+            reqs = [self._build_stmt("PRAGMA foreign_keys = ON;")] + reqs
+        results = self._post_pipeline(reqs, use_baton=in_tx, close_stream=not in_tx)
+        idx = 0 if in_tx else 1
+        return results[idx].get("response", {}).get("result", {})
+
+    def cursor(self) -> _TursoHttpCursor:
+        return _TursoHttpCursor(self)
+
+    def execute(self, query: str, params: Any = ()) -> _TursoHttpCursor:
         cur = self.cursor()
         return cur.execute(query, params)
 
     def executescript(self, script: str) -> None:
-        for stmt in _split_sql_statements(script):
-            self._conn.execute(stmt)
-        self.commit()
+        stmts = [
+            s for s in _split_sql_statements(script)
+            if not s.upper().startswith("PRAGMA JOURNAL_MODE")
+            and not s.upper().startswith("PRAGMA SYNCHRONOUS")
+        ]
+        if not stmts:
+            return
+        # Send in batches of up to 40 statements per HTTP request for fast startup
+        chunk_size = 40
+        for i in range(0, len(stmts), chunk_size):
+            batch = [self._build_stmt("PRAGMA foreign_keys = ON;")] + [
+                self._build_stmt(s) for s in stmts[i:i + chunk_size]
+            ]
+            self._post_pipeline(batch, use_baton=False, close_stream=True)
 
     def commit(self) -> None:
-        if hasattr(self._conn, "commit"):
-            self._conn.commit()
+        if self._baton:
+            self._execute_single("COMMIT;")
 
     def rollback(self) -> None:
-        if hasattr(self._conn, "rollback"):
-            self._conn.rollback()
+        if self._baton:
+            self._execute_single("ROLLBACK;")
 
     def sync(self) -> None:
-        if hasattr(self._conn, "sync"):
-            self._conn.sync()
+        # Turso HTTP v2 writes directly to primary cloud DB; no extra sync needed
+        pass
 
     def close(self) -> None:
-        if hasattr(self._conn, "close"):
-            self._conn.close()
+        if self._baton:
+            try:
+                self._post_pipeline([], use_baton=True, close_stream=True)
+            except Exception:
+                self._baton = None
+                self._sticky_url = None
 
 
 def _turso_credentials() -> Tuple[str, str]:
@@ -229,7 +398,7 @@ class DatabaseManager:
     @property
     def is_turso_active(self) -> bool:
         url, token = _turso_credentials()
-        return bool(url and token and _libsql is not None and self.db_path != ":memory:")
+        return bool(url and token and self.db_path != ":memory:")
 
     @property
     def db_backend(self) -> str:
@@ -245,22 +414,7 @@ class DatabaseManager:
     def _open_new_connection(self) -> Any:
         url, token = _turso_credentials()
         if url and token and self.db_path != ":memory:":
-            if _libsql is not None:
-                raw = _libsql.connect(
-                    database=self.db_path,
-                    sync_url=url,
-                    auth_token=token,
-                )
-                compat = _LibsqlCompatConnection(raw)
-                compat.sync()
-                try:
-                    compat.execute("PRAGMA foreign_keys = ON;")
-                except Exception:
-                    pass
-                return compat
-            LOGGER.warning(
-                "TURSO_DATABASE_URL is configured but 'libsql' package is not installed; falling back to local sqlite3."
-            )
+            return _TursoHttpConnection(sync_url=url, auth_token=token)
 
         conn = sqlite3.connect(
             self.db_path,
@@ -289,20 +443,14 @@ class DatabaseManager:
             conn = self._ensure_conn()
             is_turso = getattr(conn, "is_turso", False)
             try:
-                if not is_turso:
-                    conn.execute("BEGIN TRANSACTION;")
+                conn.execute("BEGIN TRANSACTION;")
                 yield conn
+                conn.execute("COMMIT;")
                 if is_turso:
-                    conn.commit()
                     self._sync_if_turso(conn)
-                else:
-                    conn.execute("COMMIT;")
             except Exception:
                 try:
-                    if is_turso:
-                        conn.rollback()
-                    else:
-                        conn.execute("ROLLBACK;")
+                    conn.execute("ROLLBACK;")
                 except Exception:
                     self.close()
                 raise
@@ -334,16 +482,46 @@ class DatabaseManager:
     def create_snapshot(self, backup_filename: str = "seed_backup.db") -> str:
         """
         Save a thread-safe SQLite snapshot via the native Online Backup API.
-        Flushes WAL checkpoint (or Turso sync) first so the backup file is self-contained.
+        Flushes WAL checkpoint first so the backup file is self-contained.
         """
         safe_name = os.path.basename(backup_filename) or "seed_backup.db"
         backup_path = os.path.join(self.db_dir, safe_name)
         with self.lock:
             if self.is_turso_active:
-                self._sync_if_turso(self._ensure_conn())
-                source_conn = sqlite3.connect(self.db_path)
-            else:
-                source_conn = self.get_connection()
+                # Export live Turso cloud state into a clean local SQLite snapshot file
+                snap_conn = sqlite3.connect(backup_path)
+                try:
+                    snap_conn.execute("PRAGMA foreign_keys = OFF;")
+                    if os.path.exists(self.schema_path):
+                        with open(self.schema_path, "r", encoding="utf-8") as f:
+                            snap_conn.executescript(f.read())
+                    turso_conn = self._ensure_conn()
+                    for tbl in (
+                        "categories",
+                        "units",
+                        "storage_locations",
+                        "foods",
+                        "food_items",
+                        "inventory_transactions",
+                        "system_settings",
+                        "recipes",
+                    ):
+                        snap_conn.execute(f"DELETE FROM {tbl};")
+                        rows = [dict(r) for r in turso_conn.execute(f"SELECT * FROM {tbl};").fetchall()]
+                        if rows:
+                            cols = list(rows[0].keys())
+                            placeholders = ", ".join("?" for _ in cols)
+                            col_list = ", ".join(cols)
+                            snap_conn.executemany(
+                                f"INSERT INTO {tbl} ({col_list}) VALUES ({placeholders});",
+                                [tuple(r[c] for c in cols) for r in rows],
+                            )
+                    snap_conn.commit()
+                finally:
+                    snap_conn.close()
+                return backup_path
+
+            source_conn = self.get_connection()
             try:
                 source_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
                 dest_conn = sqlite3.connect(backup_path)
@@ -365,22 +543,19 @@ class DatabaseManager:
         with self.lock:
             if self.is_turso_active:
                 conn = self._ensure_conn()
-                for tbl in (
-                    "inventory_transactions",
-                    "food_items",
-                    "foods",
-                    "storage_locations",
-                    "units",
-                    "categories",
-                    "recipes",
-                    "system_settings",
-                ):
-                    conn.execute(f"DELETE FROM {tbl};")
-                conn.commit()
+                conn.executescript(
+                    "DELETE FROM inventory_transactions;\n"
+                    "DELETE FROM food_items;\n"
+                    "DELETE FROM foods;\n"
+                    "DELETE FROM storage_locations;\n"
+                    "DELETE FROM units;\n"
+                    "DELETE FROM categories;\n"
+                    "DELETE FROM recipes;\n"
+                    "DELETE FROM system_settings;\n"
+                )
                 if os.path.exists(self.seed_path):
                     with open(self.seed_path, "r", encoding="utf-8") as f:
                         conn.executescript(f.read())
-                self._sync_if_turso(conn)
                 return {
                     "ok": True,
                     "success": True,
