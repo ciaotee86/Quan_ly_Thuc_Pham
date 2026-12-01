@@ -1437,21 +1437,30 @@ export class SimulatedServerNode {
         const p = rawPayload as ProtocolRequestMap['PING_HANDSHAKE']['req'];
         const cleanIp = p.ip.trim();
         const cfgIp = this.db.system_config.server_ip.trim();
+        const isLiveOrigin = isLivePythonServerOrigin();
         const browserHost =
           typeof window !== 'undefined' && window.location?.hostname
             ? window.location.hostname.trim()
             : '';
+        const browserPort =
+          typeof window !== 'undefined'
+            ? Number(window.location?.port) || (window.location?.protocol === 'https:' ? 443 : 80)
+            : this.db.system_config.server_port;
         const ipMatches =
           cleanIp === cfgIp ||
           cleanIp === '127.0.0.1' ||
           cleanIp.toLowerCase() === 'localhost' ||
-          (this.pythonLiveEnabled && browserHost !== '' && cleanIp === browserHost);
-        if (!ipMatches || Number(p.port) !== this.db.system_config.server_port) {
+          ((this.pythonLiveEnabled || isLiveOrigin) && browserHost !== '' && cleanIp === browserHost);
+        const portNum = Number(p.port);
+        const portMatches =
+          portNum === this.db.system_config.server_port ||
+          (isLiveOrigin && (portNum === browserPort || portNum === 443 || portNum === 8080));
+        if (!ipMatches || !portMatches) {
           return {
             ok: false,
             error: {
               code: 'INVALID_ADDRESS',
-              message: `Không tìm thấy Desktop Server tại ${cleanIp}:${p.port} (Server đang lắng nghe tại ${cfgIp}:${this.db.system_config.server_port}).`,
+              message: `Không tìm thấy Desktop Server tại ${cleanIp}:${p.port} (Server đang lắng nghe tại ${isLiveOrigin && browserHost ? `${browserHost}:${browserPort}` : `${cfgIp}:${this.db.system_config.server_port}`}).`,
             },
           };
         }

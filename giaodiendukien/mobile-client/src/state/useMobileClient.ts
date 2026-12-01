@@ -709,8 +709,12 @@ export function useMobileClient() {
         const port =
           Number(winPort) ||
           (proto === 'https:' ? 443 : Number(st.port) || 8080);
+        const bridgeLabel = (
+          window as unknown as { AndroidBridge?: { getDeviceLabel?: () => string } }
+        ).AndroidBridge?.getDeviceLabel?.();
+        const deviceNameParam = params.get('device')?.trim() || bridgeLabel?.trim() || undefined;
         if (cancelled) return;
-        await connectToServer({ ip, port, pairing_pin: pin });
+        await connectToServer({ ip, port, pairing_pin: pin, device_name: deviceNameParam });
       } catch {
         // Fallback cleanly to manual MOB-00 connect screen
       }

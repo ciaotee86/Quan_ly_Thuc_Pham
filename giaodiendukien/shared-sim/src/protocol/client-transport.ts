@@ -23,7 +23,7 @@ import type {
   WireRpcEnvelope,
   WireRpcReply,
 } from '../domain/protocol-contracts';
-import { isRealBrowserEnvironment } from './python-live-bridge';
+import { isLivePythonServerOrigin } from './python-live-bridge';
 import { BROADCAST_CHANNEL_NAME, SimulatedServerNode } from './simulated-server-node';
 
 export type ClientConnectionState = 'DISCONNECTED' | 'CONNECTING' | 'CONNECTED' | 'OFFLINE_CACHED';
@@ -185,15 +185,19 @@ export class SimulatedClientTransport {
 
     this.loadPersistedState();
 
-    const isLivePort8080 = isRealBrowserEnvironment() && window.location.port === '8080';
-    if (isLivePort8080) {
+    const isLivePython = isLivePythonServerOrigin();
+    if (isLivePython) {
       const hostIp = window.location.hostname || '127.0.0.1';
+      const isHttps = window.location.protocol === 'https:';
+      const livePort = Number(window.location.port) || (isHttps ? 443 : 80);
       this.simulatedLatencyMs = 0;
       this.activeEndpoint = {
         ...this.activeEndpoint,
         ip: hostIp,
-        port: 8080,
-        label: 'Python TCP Server (SQLite · Port 8080)',
+        port: livePort,
+        label: isHttps
+          ? 'Cloud Gia đình (Render + Turso)'
+          : `Python TCP Server (SQLite · Port ${livePort})`,
       };
     }
 
@@ -201,7 +205,7 @@ export class SimulatedClientTransport {
       this.handleIncomingPush(event);
     });
 
-    if (options.enableBroadcastChannel && !isLivePort8080 && typeof BroadcastChannel !== 'undefined') {
+    if (options.enableBroadcastChannel && !isLivePython && typeof BroadcastChannel !== 'undefined') {
       this.attachBroadcastChannel();
     }
   }
@@ -673,7 +677,7 @@ export class SimulatedClientTransport {
         this.clientFaultOverride = 'NONE';
       }
       if (mode === 'TIMEOUT') {
-        if (isRealBrowserEnvironment() && window.location.port === '8080') {
+        if (isLivePythonServerOrigin()) {
           await new Promise((r) => setTimeout(r, 900));
         }
         const errRes: ServerResponse<ProtocolRequestMap[A]['res']> = {
@@ -684,7 +688,7 @@ export class SimulatedClientTransport {
           },
           request_id: reqId,
           timestamp: new Date().toISOString(),
-          latency_ms: isRealBrowserEnvironment() && window.location.port === '8080' ? 900 : 350,
+          latency_ms: isLivePythonServerOrigin() ? 900 : 350,
         };
         this.recordClientPacket(action, 'ERROR', errRes.latency_ms, errRes.error.message);
         return errRes;
