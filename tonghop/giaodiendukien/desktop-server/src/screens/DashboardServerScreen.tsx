@@ -668,6 +668,7 @@ export function DashboardServerScreen({
           {urgentFefoTop.length === 0 ? (
             <div className="empty-well">Không có lô thực phẩm nào đang cần dùng theo FEFO.</div>
           ) : (
+            <div className="table-scroll-x">
             <table className="table-dense">
               <thead>
                 <tr>
@@ -730,6 +731,7 @@ export function DashboardServerScreen({
                 })}
               </tbody>
             </table>
+            </div>
           )}
         </section>
 
@@ -795,9 +797,9 @@ export function DashboardServerScreen({
             </div>
           ) : null}
 
-          {/* Collapsible Fault Injection & Demo Client Simulator Toolbar (hidden by default in live port 8080) */}
+          {/* Collapsible Fault Injection & Demo Client Simulator Toolbar (hidden by default in live mode) */}
           <details
-            open={!(typeof window !== 'undefined' && window.location?.port === '8080')}
+            open={roleMode === 'combined-test'}
             style={{ marginBottom: 10 }}
           >
             <summary
@@ -871,6 +873,7 @@ export function DashboardServerScreen({
             {status.connected_clients.length === 0 ? (
               <div className="empty-well">Chưa có thiết bị Mobile Client nào kết nối.</div>
             ) : (
+              <div className="table-scroll-x">
               <table className="table-dense">
                 <thead>
                   <tr>
@@ -916,6 +919,7 @@ export function DashboardServerScreen({
                   ))}
                 </tbody>
               </table>
+              </div>
             )}
           </div>
 

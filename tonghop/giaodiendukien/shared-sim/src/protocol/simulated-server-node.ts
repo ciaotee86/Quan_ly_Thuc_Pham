@@ -4,6 +4,7 @@ import { formatIsoTimestampInTimezone, getTodayInTimezone, shiftIsoDate } from '
 import {
   fetchPythonHydratedState,
   getPythonApiBase,
+  isLivePythonServerOrigin,
   isRealBrowserEnvironment,
   mapPythonErrorToProtocolError,
   pythonApiRequest,
@@ -196,12 +197,12 @@ export class SimulatedServerNode {
     this.connectedClients = loadedRuntime?.connected_clients ?? initialRt.connected_clients;
     this.packetLogs = loadedRuntime?.packet_logs ?? initialRt.packet_logs;
 
-    const livePort8080 = isRealBrowserEnvironment() && window.location?.port === '8080';
-    if (livePort8080) {
+    const livePythonOrigin = isLivePythonServerOrigin();
+    if (livePythonOrigin) {
       this.runtime.simulated_latency_ms = 0;
     }
 
-    if (options.enableBroadcastChannel && !livePort8080 && typeof BroadcastChannel !== 'undefined') {
+    if (options.enableBroadcastChannel && !livePythonOrigin && typeof BroadcastChannel !== 'undefined') {
       this.attachBroadcastChannel();
     }
 

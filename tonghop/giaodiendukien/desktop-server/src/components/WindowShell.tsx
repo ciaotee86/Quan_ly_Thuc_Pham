@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import type { ServerStatusSnapshot } from '@food-mgmt/shared-sim';
 import type { AppRoleMode } from '../domain/app-role-mode';
+import { isLivePythonRuntime } from '../domain/app-role-mode';
 import type { DesktopScreenId } from '../state/useDesktopServer';
 
 interface WindowShellProps {
@@ -100,8 +101,7 @@ export function WindowShell({
 }: WindowShellProps) {
   const isWebClient = roleMode === 'web-client';
   const isServerConsole = roleMode === 'server-console';
-  const isLivePort8080 =
-    typeof window !== 'undefined' && window.location?.port === '8080';
+  const isLivePort8080 = isLivePythonRuntime();
   const [showTimeTools, setShowTimeTools] = useState<boolean>(() => !isLivePort8080);
   const [liveClock, setLiveClock] = useState<string>(() => {
     try {
