@@ -351,9 +351,9 @@ export function DashboardServerScreen({
               <div>
                 <div className="inline-icon-text">
                   <Terminal size={15} className="text-accent" />
-                  <h2 className="t-card-title">Packet Trace Console ({status.packet_logs.length})</h2>
+                  <h2 className="t-card-title">Nhật ký Xử lý Server &amp; Packet Trace ({status.packet_logs.length})</h2>
                 </div>
-                <p className="t-meta">Luồng gói tin HTTP/TCP & Realtime SSE giữa các Client và Server</p>
+                <p className="t-meta">Theo dõi thời gian thực mọi yêu cầu HTTP/TCP, thời gian xử lý (ms) &amp; thao tác CSDL</p>
               </div>
               <button
                 type="button"
@@ -370,7 +370,7 @@ export function DashboardServerScreen({
               {status.packet_logs.length === 0 ? (
                 <div className="packet-empty mono-num">-- Chưa có gói tin nào được ghi nhận --</div>
               ) : (
-                status.packet_logs.slice(0, 30).map((pkt) => (
+                status.packet_logs.slice(0, 60).map((pkt) => (
                   <div
                     key={pkt.id}
                     className="packet-line mono-num"
