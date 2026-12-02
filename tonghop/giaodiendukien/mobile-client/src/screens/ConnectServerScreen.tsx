@@ -3,18 +3,18 @@ import {
   AlertCircle,
   CheckCircle2,
   QrCode,
-  Server,
   Smartphone,
   Wifi,
   WifiOff,
   X,
 } from 'lucide-react';
-import type {
-  ClientTransportSnapshot,
-  HandshakeResult,
-  ProtocolError,
-  SavedServerEndpoint,
-  ServerResponse,
+import {
+  getNativeBridgeWindow,
+  type ClientTransportSnapshot,
+  type HandshakeResult,
+  type ProtocolError,
+  type SavedServerEndpoint,
+  type ServerResponse,
 } from '@food-mgmt/shared-sim';
 import { BrandLogo } from '../components/BrandLogo';
 
@@ -72,12 +72,13 @@ export function ConnectServerScreen({
   onBackToApp,
 }: ConnectServerScreenProps) {
   const [ip, setIp] = useState<string>(snapshot.active_endpoint.ip || '192.168.1.10');
-  const [port, setPort] = useState<string>(String(snapshot.active_endpoint.port || 8080));
+  const [port, setPort] = useState<string>(String(snapshot.active_endpoint.port || 9000));
   const [pin, setPin] = useState<string>(snapshot.active_endpoint.pairing_pin || '4829');
   const [deviceName, setDeviceName] = useState<string>(
     snapshot.device_name || 'Điện thoại Gia đình',
   );
   const [isConnecting, setIsConnecting] = useState(false);
+  const [isScanningLan, setIsScanningLan] = useState(false);
   const [connError, setConnError] = useState<ProtocolError | null>(null);
   const [successLatencyMs, setSuccessLatencyMs] = useState<number | null>(
     snapshot.connection_state === 'CONNECTED' ? snapshot.last_latency_ms : null,
@@ -93,35 +94,45 @@ export function ConnectServerScreen({
     }
     onQrModalOpenChange?.(next);
   };
-  const [qrRawJson, setQrRawJson] = useState('{"ip":"192.168.1.10","port":8080,"pin":"4829"}');
+  const [qrRawJson, setQrRawJson] = useState('{"ip":"192.168.1.10","port":9000,"pin":"4829"}');
   const [qrParseError, setQrParseError] = useState<string | null>(null);
 
-  const androidBridge =
-    typeof window !== 'undefined'
-      ? (
-          window as unknown as {
-            AndroidBridge?: {
-              connectToServer?: (ip: string, port: number) => void;
-              openServerSetup?: () => void;
-              getDeviceLabel?: () => string;
-            };
-          }
-        ).AndroidBridge
-      : undefined;
+  const androidBridge = getNativeBridgeWindow()?.AndroidBridge;
 
   const runConnect = async (targetIp: string, targetPort: number, targetPin: string) => {
     setIsConnecting(true);
     setConnError(null);
     setSuccessLatencyMs(null);
 
-    // When running inside the native Android APK and user points to a different LAN server IP/Port,
-    // delegate directly to the native Android WebView switcher so it loads the new server cleanly.
-    if (androidBridge?.connectToServer && typeof window !== 'undefined') {
-      const currentHost = window.location.hostname;
-      const currentPort = Number(window.location.port || '80');
-      if (targetIp.trim() !== currentHost || targetPort !== currentPort) {
-        androidBridge.connectToServer(targetIp.trim(), targetPort);
-        return;
+    if (androidBridge?.connectToServer) {
+      if (androidBridge.tcpRequest) {
+        // Pure TCP Socket APK mode: configure & probe native Java Socket endpoint before PING_HANDSHAKE
+        const bridgeRaw = await Promise.resolve(
+          androidBridge.connectToServer(targetIp.trim(), targetPort),
+        );
+        if (typeof bridgeRaw === 'string' && bridgeRaw.trim()) {
+          try {
+            const parsed = JSON.parse(bridgeRaw) as { ok?: boolean; error?: string };
+            if (parsed.ok === false) {
+              setConnError({
+                code: 'NETWORK_DROP',
+                message: parsed.error || 'Không kết nối được tới máy chủ TCP.',
+              });
+              setIsConnecting(false);
+              return;
+            }
+          } catch {
+            // Non-JSON bridge response; continue to PING_HANDSHAKE
+          }
+        }
+      } else if (typeof window !== 'undefined') {
+        const currentHost = window.location.hostname;
+        const currentPort = Number(window.location.port || '9000');
+        if (targetIp.trim() !== currentHost || targetPort !== currentPort) {
+          androidBridge.connectToServer(targetIp.trim(), targetPort);
+          setIsConnecting(false);
+          return;
+        }
       }
     }
 
@@ -140,6 +151,51 @@ export function ConnectServerScreen({
     } finally {
       setIsConnecting(false);
     }
+  };
+
+  const handleScanLan = async () => {
+    if (androidBridge?.scanLan) {
+      setIsScanningLan(true);
+      setConnError(null);
+      try {
+        const raw = await Promise.resolve(androidBridge.scanLan());
+        if (typeof raw === 'string' && raw.trim()) {
+          const parsed = JSON.parse(raw) as {
+            ok?: boolean;
+            ip?: string;
+            port?: number;
+            tcp_port?: number;
+            pin?: string;
+            pairing_pin?: string;
+            error?: string;
+          };
+          if (parsed.ip) {
+            const discoveredPort = Number(parsed.tcp_port ?? parsed.port ?? 9000);
+            const rawDiscoveredPin = parsed.pairing_pin ?? parsed.pin;
+            const hasDiscoveredPin =
+              rawDiscoveredPin !== undefined &&
+              rawDiscoveredPin !== null &&
+              String(rawDiscoveredPin).trim() !== '';
+            const discoveredPin = hasDiscoveredPin ? String(rawDiscoveredPin).trim() : pin;
+            setIp(String(parsed.ip));
+            setPort(String(discoveredPort));
+            if (hasDiscoveredPin) setPin(discoveredPin);
+            await runConnect(String(parsed.ip), discoveredPort, discoveredPin);
+          } else if (parsed.ok === false && parsed.error) {
+            setConnError({ code: 'NETWORK_DROP', message: parsed.error });
+          }
+        }
+      } catch {
+        setConnError({
+          code: 'NETWORK_DROP',
+          message: 'Không tìm thấy Server qua UDP Broadcast (:9001). Hãy kiểm tra chung Wi-Fi LAN.',
+        });
+      } finally {
+        setIsScanningLan(false);
+      }
+      return;
+    }
+    androidBridge?.openServerSetup?.();
   };
 
   const handleSubmit = (e: FormEvent) => {
@@ -192,22 +248,27 @@ export function ConnectServerScreen({
           <BrandLogo size={46} />
           <div>
             <h2 className="t-card-title" style={{ fontFamily: 'var(--font-display)', fontSize: 17 }}>
-              Maison FEFO · Kết nối Máy chủ
+              Maison FEFO · Kết nối TCP Server LAN
             </h2>
             <p className="t-meta" style={{ margin: '2px 0 0' }}>
-              Đồng bộ kho thực phẩm, FEFO &amp; cảnh báo thời gian thực qua Cloud hoặc mạng LAN.
+              Đồng bộ kho thực phẩm, FEFO &amp; cảnh báo tức thời qua Pure TCP Socket (:9000) &amp; UDP Discovery (:9001).
             </p>
           </div>
         </div>
-        {androidBridge?.openServerSetup && (
+        {(androidBridge?.scanLan || androidBridge?.openServerSetup) && (
           <button
             type="button"
             className="btn-outline"
+            disabled={isScanningLan || isConnecting}
             style={{ width: '100%', minHeight: 40, fontWeight: 600 }}
-            onClick={() => androidBridge.openServerSetup?.()}
+            onClick={() => void handleScanLan()}
           >
             <Wifi size={15} aria-hidden="true" />
-            <span>Tự động tìm Server trong mạng Wi-Fi (Android APK)</span>
+            <span>
+              {isScanningLan
+                ? 'Đang phát UDP Broadcast (:9001) tìm Server…'
+                : 'Tự động dò Server trong mạng LAN (UDP :9001)'}
+            </span>
           </button>
         )}
         {snapshot.simulated_network_offline && (
@@ -245,7 +306,7 @@ export function ConnectServerScreen({
 
           <div className="mob-field">
             <label htmlFor="mob-connect-port" className="mob-field-label">
-              Cổng (Port)
+              Cổng TCP Socket (Port)
             </label>
             <input
               id="mob-connect-port"
@@ -256,7 +317,7 @@ export function ConnectServerScreen({
               data-testid="mob-connect-port"
               value={port}
               onChange={(e) => setPort(e.target.value)}
-              placeholder="8080"
+              placeholder="9000"
             />
           </div>
         </div>

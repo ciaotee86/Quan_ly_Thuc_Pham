@@ -27,6 +27,26 @@ export interface PythonRuntimeControlPayload {
   force_next_error?: FaultInjectionMode | string;
 }
 
+export interface PythonPacketTracePayload {
+  id?: string;
+  timestamp?: string;
+  direction?: string;
+  packet_type?: string;
+  seq?: number;
+  byte_length?: number;
+  header_hex?: string;
+  src_endpoint?: string;
+  dst_endpoint?: string;
+  action?: string;
+  status_code?: number;
+  status?: string;
+  latency_ms?: number;
+  client_ip?: string;
+  device?: string;
+  payload_summary?: string;
+  raw_payload_preview?: string;
+}
+
 export interface PythonStatusPayload {
   ok?: boolean;
   data_version?: number;
@@ -41,6 +61,10 @@ export interface PythonStatusPayload {
   wifi_ssid?: string;
   server_time?: string;
   port?: number;
+  tcp_port?: number;
+  udp_port?: number;
+  protocol?: string;
+  wireshark_filter?: string;
   server_url?: string;
   desktop_url?: string;
   web_client_url?: string;
@@ -48,6 +72,49 @@ export interface PythonStatusPayload {
   sse_subscribers?: number;
   connected_clients?: ConnectedClientSession[];
   runtime_control?: PythonRuntimeControlPayload;
+  recent_traces?: PythonPacketTracePayload[];
+}
+
+export interface PyWebViewTcpApi {
+  tcp_request?: (
+    method: string,
+    path: string,
+    payloadJson: string,
+    headersJson: string,
+  ) => Promise<string> | string;
+  register_tcp_stream?: (
+    clientId: string,
+    deviceLabel: string,
+    role: string,
+  ) => Promise<unknown> | unknown;
+  disconnect_tcp_client?: (clientId: string) => Promise<unknown> | unknown;
+  get_device_label?: () => Promise<string> | string;
+}
+
+export interface AndroidTcpBridge {
+  tcpRequest?: (
+    method: string,
+    path: string,
+    payloadJson: string,
+    headersJson: string,
+  ) => Promise<string> | string;
+  registerTcpStream?: (clientId: string, deviceLabel: string, role: string) => unknown;
+  disconnectTcpClient?: (clientId: string) => unknown;
+  connectToServer?: (ip: string, port: number) => Promise<string> | string | void;
+  scanLan?: () => Promise<string> | string | void;
+  openServerSetup?: () => void;
+  getDeviceLabel?: () => string;
+  getCurrentServerHost?: () => string;
+  getCurrentServerPort?: () => number;
+}
+
+interface NativeBridgeWindow {
+  __FEFO_APP_MODE?: string;
+  __FEFO_DEVICE_NAME?: string;
+  __FEFO_NATIVE_BRIDGE?: string | boolean;
+  __onTcpPush?: (eventName: string, payload: unknown) => void;
+  pywebview?: { api?: PyWebViewTcpApi };
+  AndroidBridge?: AndroidTcpBridge;
 }
 
 export interface PythonHttpResult<T = unknown> {
@@ -97,20 +164,93 @@ export async function requestAiRecipeSuggestions(
   return res.data;
 }
 
-export function isRealBrowserEnvironment(): boolean {
-  if (typeof window === 'undefined' || typeof fetch !== 'function') return false;
-  const proto = window.location?.protocol ?? '';
-  if (proto !== 'http:' && proto !== 'https:') return false;
+function isTestRunnerUserAgent(): boolean {
   const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '').toLowerCase() : '';
-  if (ua.includes('jsdom') || ua.includes('happy-dom')) return false;
-  return true;
+  return ua.includes('jsdom') || ua.includes('happy-dom');
+}
+
+export function getNativeBridgeWindow(): NativeBridgeWindow | null {
+  if (typeof window === 'undefined') return null;
+  return window as unknown as NativeBridgeWindow;
+}
+
+export function hasNativeBridge(): boolean {
+  const win = getNativeBridgeWindow();
+  if (!win || isTestRunnerUserAgent()) return false;
+  return Boolean(
+    win.__FEFO_APP_MODE ||
+      win.__FEFO_NATIVE_BRIDGE ||
+      win.pywebview?.api?.tcp_request ||
+      win.pywebview ||
+      win.AndroidBridge?.tcpRequest ||
+      win.AndroidBridge,
+  );
+}
+
+export function isServerAppRole(): boolean {
+  const win = getNativeBridgeWindow();
+  if (!win) return false;
+  const appMode = String(win.__FEFO_APP_MODE ?? '').trim().toLowerCase();
+  if (appMode === 'server' || appMode === 'server-console') return true;
+  if (appMode === 'client' || appMode === 'web-client' || appMode === 'mobile') return false;
+  const params = new URLSearchParams(window.location?.search ?? '');
+  const qMode = (params.get('mode') ?? '').trim().toLowerCase();
+  if (qMode === 'server') return true;
+  if (qMode === 'client') return false;
+  const pathname = (window.location?.pathname ?? '/').toLowerCase();
+  return pathname.startsWith('/server') || pathname.startsWith('/admin');
+}
+
+export async function waitForNativeBridgeReady(timeoutMs = 2500): Promise<void> {
+  const win = getNativeBridgeWindow();
+  if (!win || isTestRunnerUserAgent()) return;
+  if (win.pywebview?.api?.tcp_request || win.AndroidBridge?.tcpRequest) return;
+
+  const proto = window.location?.protocol ?? '';
+  const shouldWaitForPywebview =
+    Boolean(win.__FEFO_NATIVE_BRIDGE) ||
+    Boolean(win.pywebview) ||
+    proto === 'about:' ||
+    proto === 'file:' ||
+    proto === 'data:';
+  if (!shouldWaitForPywebview) return;
+
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener('pywebviewready', onReady);
+      clearInterval(pollTimer);
+      clearTimeout(timeoutTimer);
+      resolve();
+    };
+    const onReady = () => finish();
+    window.addEventListener('pywebviewready', onReady, { once: true });
+    const pollTimer = setInterval(() => {
+      const current = getNativeBridgeWindow();
+      if (current?.pywebview?.api?.tcp_request || current?.AndroidBridge?.tcpRequest) {
+        finish();
+      }
+    }, 25);
+    const timeoutTimer = setTimeout(finish, timeoutMs);
+  });
+}
+
+export function isRealBrowserEnvironment(): boolean {
+  if (typeof window === 'undefined' || isTestRunnerUserAgent()) return false;
+  if (hasNativeBridge()) return true;
+  if (typeof fetch !== 'function') return false;
+  const proto = window.location?.protocol ?? '';
+  return proto === 'http:' || proto === 'https:';
 }
 
 export function isLivePythonServerOrigin(): boolean {
   if (!isRealBrowserEnvironment()) return false;
+  if (hasNativeBridge()) return true;
   const port = window.location?.port ?? '';
   // Exclude Vite standalone prototype dev ports (5173/5174);
-  // BOTH local TCP server (:8080) AND cloud HTTPS Render.com (port '' / 443) return true.
+  // Pure Python TCP Socket (:9000) / native bridges return true.
   return port !== '5173' && port !== '5174';
 }
 
@@ -179,6 +319,61 @@ export async function compressImageFileToBase64(
   });
 }
 
+function parseNativeBridgeResponse<T>(
+  raw: unknown,
+  started: number,
+): PythonHttpResult<T> {
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return {
+        ok: false,
+        status: 500,
+        data: null,
+        error: raw || 'Phản hồi TCP Bridge không hợp lệ.',
+        code: 'NETWORK_DROP',
+        latency_ms: Math.max(1, Date.now() - started),
+      };
+    }
+  }
+  const obj = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  const status = Number(obj.status ?? (obj.ok === false ? 500 : 200));
+  const ok = typeof obj.ok === 'boolean' ? obj.ok : status >= 200 && status < 300;
+  const latency = Number(obj.latency_ms ?? Math.max(1, Date.now() - started));
+  const data = ('data' in obj ? obj.data : obj) as T | null;
+
+  if (!ok) {
+    const dataObj = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
+    const errMsg = obj.error
+      ? String(obj.error)
+      : dataObj && 'error' in dataObj
+        ? String(dataObj.error)
+        : `TCP ${status}`;
+    const errCode = obj.code
+      ? String(obj.code)
+      : dataObj && 'code' in dataObj
+        ? String(dataObj.code)
+        : undefined;
+    return {
+      ok: false,
+      status,
+      data,
+      error: errMsg,
+      code: errCode,
+      latency_ms: latency,
+    };
+  }
+
+  return {
+    ok: true,
+    status,
+    data: data as T,
+    latency_ms: latency,
+  };
+}
+
 export async function pythonApiRequest<T = Record<string, unknown>>(
   method: 'GET' | 'POST',
   path: string,
@@ -187,14 +382,60 @@ export async function pythonApiRequest<T = Record<string, unknown>>(
 ): Promise<PythonHttpResult<T>> {
   const started = Date.now();
   try {
-    const pathname = typeof window !== 'undefined' ? (window.location?.pathname ?? '/') : '/';
-    const isServerRole = pathname.startsWith('/server') || pathname.startsWith('/admin');
+    const isServerRole = isServerAppRole();
     const headers: Record<string, string> = {
       Accept: 'application/json',
       'X-Client-Role': isServerRole ? 'server' : 'client',
       ...(activePythonClientId ? { 'X-Client-Id': activePythonClientId } : {}),
       ...extraHeaders,
     };
+
+    const win = getNativeBridgeWindow();
+    if (
+      win &&
+      !win.pywebview?.api?.tcp_request &&
+      !win.AndroidBridge?.tcpRequest &&
+      (win.__FEFO_NATIVE_BRIDGE || win.pywebview)
+    ) {
+      await waitForNativeBridgeReady(2000);
+    }
+
+    const activeWin = getNativeBridgeWindow();
+    const pyTcpRequest = activeWin?.pywebview?.api?.tcp_request;
+    if (typeof pyTcpRequest === 'function') {
+      const raw = await pyTcpRequest(
+        method,
+        path,
+        JSON.stringify(payload ?? {}),
+        JSON.stringify(headers),
+      );
+      return parseNativeBridgeResponse<T>(raw, started);
+    }
+
+    const androidTcpRequest = activeWin?.AndroidBridge?.tcpRequest;
+    if (typeof androidTcpRequest === 'function') {
+      const raw = await Promise.resolve(
+        androidTcpRequest(
+          method,
+          path,
+          JSON.stringify(payload ?? {}),
+          JSON.stringify(headers),
+        ),
+      );
+      return parseNativeBridgeResponse<T>(raw, started);
+    }
+
+    if (hasNativeBridge() || typeof fetch !== 'function') {
+      return {
+        ok: false,
+        status: 0,
+        data: null,
+        error: 'Cầu nối TCP Socket nội bộ chưa sẵn sàng.',
+        code: 'NETWORK_DROP',
+        latency_ms: Math.max(1, Date.now() - started),
+      };
+    }
+
     const init: RequestInit = { method, headers };
     if (payload !== undefined) {
       headers['Content-Type'] = 'application/json; charset=utf-8';
@@ -393,8 +634,12 @@ interface PythonSyncStatePayload {
   data_version?: number;
   lan_ip?: string;
   wifi_ssid?: string;
+  tcp_port?: number;
+  udp_port?: number;
+  wireshark_filter?: string;
   connected_clients?: ConnectedClientSession[];
   runtime_control?: PythonRuntimeControlPayload;
+  recent_traces?: PythonPacketTracePayload[];
   status?: PythonStatusPayload;
   catalogs?: Record<string, unknown>;
   inventory?: Record<string, unknown>[];
@@ -436,6 +681,8 @@ export async function fetchPythonHydratedState(
             client_id: String(c.client_id ?? ''),
             device_name: String(c.device_name ?? 'Client'),
             ip_address: String(c.ip_address ?? '127.0.0.1'),
+            ...(c.port !== undefined ? { port: Number(c.port) } : {}),
+            ...(c.src_endpoint ? { src_endpoint: String(c.src_endpoint) } : {}),
             connected_at: String(c.connected_at ?? ''),
             last_seen_at: String(c.last_seen_at ?? ''),
             status: c.status === 'Disconnected' ? 'Disconnected' : 'Connected',
@@ -449,8 +696,14 @@ export async function fetchPythonHydratedState(
           data_version: dataVersion,
           lan_ip: syncRes.data.lan_ip,
           wifi_ssid: syncRes.data.wifi_ssid,
+          tcp_port: syncRes.data.tcp_port,
+          udp_port: syncRes.data.udp_port,
+          wireshark_filter: syncRes.data.wireshark_filter,
           runtime_control: syncRes.data.runtime_control,
           connected_clients: partialClients,
+          recent_traces: Array.isArray(syncRes.data.recent_traces)
+            ? syncRes.data.recent_traces
+            : undefined,
         },
         connectedClients: partialClients,
         latency_ms: Math.max(1, Date.now() - started),
@@ -646,9 +899,11 @@ export async function fetchPythonHydratedState(
 
   const serverIp =
     (typeof st.lan_ip === 'string' && st.lan_ip.trim()) ||
-    (typeof window !== 'undefined' && window.location?.hostname) ||
+    (typeof window !== 'undefined' && window.location?.hostname && window.location.hostname !== ''
+      ? window.location.hostname
+      : '') ||
     currentDb.system_config.server_ip;
-  const serverPort = Number(st.port || (typeof window !== 'undefined' && Number(window.location?.port)) || 8080);
+  const serverPort = Number(st.tcp_port || st.port || 9000);
 
   const resolvedTz =
     typeof st.timezone === 'string' && st.timezone.trim()
@@ -679,6 +934,8 @@ export async function fetchPythonHydratedState(
         client_id: String(c.client_id ?? ''),
         device_name: String(c.device_name ?? 'Client'),
         ip_address: String(c.ip_address ?? '127.0.0.1'),
+        ...(c.port !== undefined ? { port: Number(c.port) } : {}),
+        ...(c.src_endpoint ? { src_endpoint: String(c.src_endpoint) } : {}),
         connected_at: String(c.connected_at ?? ''),
         last_seen_at: String(c.last_seen_at ?? ''),
         status: c.status === 'Disconnected' ? 'Disconnected' : 'Connected',

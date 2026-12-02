@@ -49,7 +49,7 @@ export function SettingsScreen({
   onResetDemoData,
   onNotify,
 }: SettingsScreenProps) {
-  const isLivePort8080 = isLivePythonRuntime();
+  const isLiveTcpRuntime = isLivePythonRuntime();
   const [draft, setDraft] = useState<SystemConfig>(status.system_config);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<string, string>>>({});
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -277,8 +277,10 @@ export function SettingsScreen({
         ) : (
           <div className="settings-grid">
             <section className="hairline-card panel-card">
-              <h2 className="t-card-title">Cấu hình Mạng LAN & Mã Ghép nối QR</h2>
-              <p className="t-meta">Địa chỉ để Mobile Client (MOB-00) kết nối và đồng bộ qua mạng nội bộ.</p>
+              <h2 className="t-card-title">Cấu hình TCP Socket LAN &amp; Mã Ghép nối QR</h2>
+              <p className="t-meta">
+                Địa chỉ Pure TCP Socket (:9000) &amp; UDP Discovery (:9001) để Desktop Client, Console &amp; Android APK kết nối qua mạng LAN.
+              </p>
 
               <div className="settings-network-split">
                 <div style={{ flex: 1 }}>
@@ -297,7 +299,7 @@ export function SettingsScreen({
                       ) : null}
                     </div>
                     <div className="form-field">
-                      <label htmlFor="cfg-port">Cổng lắng nghe (Port)</label>
+                      <label htmlFor="cfg-port">Core TCP Socket Port (9000)</label>
                       <input
                         id="cfg-port"
                         type="number"
@@ -364,18 +366,22 @@ export function SettingsScreen({
             </section>
 
             <section className="hairline-card panel-card">
-              <h2 className="t-card-title">Trạng thái CSDL SQLite & Sao lưu (Snapshot / Quick Reset)</h2>
+              <h2 className="t-card-title">Trạng thái CSDL SQLite 3NF Local &amp; Sao lưu (Snapshot / Quick Reset)</h2>
               <p className="t-meta">
-                Quản lý tệp CSDL SQLite 3NF (WAL Mode), tạo bản sao lưu nóng Online Backup API và khôi phục nhanh 1 chạm.
+                Quản lý tệp CSDL SQLite 3NF Local (WAL + RLock), tạo bản sao lưu nóng Online Backup API và khôi phục nhanh 1 chạm.
               </p>
 
               <dl className="drawer-kv-grid">
                 <div>
                   <dt>CSDL mục tiêu</dt>
                   <dd className="mono-num">
-                    {status.server_version.includes('python-sqlite')
-                      ? 'database/food_management.db (SQLite 3NF · WAL)'
-                      : 'food_management.db (SQLite 3NF)'}
+                    SQLite 3NF Local (WAL + RLock)
+                  </dd>
+                </div>
+                <div>
+                  <dt>Kênh mạng LAN</dt>
+                  <dd className="mono-num">
+                    TCP :{draft.server_port} · UDP :9001
                   </dd>
                 </div>
                 <div>
@@ -464,7 +470,7 @@ export function SettingsScreen({
                 ) : null}
               </div>
 
-              <details open={!isLivePort8080} style={{ marginTop: 12 }}>
+              <details open={!isLiveTcpRuntime} style={{ marginTop: 12 }}>
                 <summary
                   className="t-meta"
                   style={{ cursor: 'pointer', fontWeight: 600, userSelect: 'none' }}

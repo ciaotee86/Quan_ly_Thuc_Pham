@@ -508,12 +508,12 @@ export function useDesktopServer() {
     if (ok) {
       setDbErrorMessage(null);
       await refreshAllViews(false);
-      pushToast('success', 'Đã kết nối lại với TCP Server (:8080)', 'Đồng bộ Realtime SSE đã hoạt động trở lại.');
+      pushToast('success', 'Đã kết nối lại với TCP Server (:9000)', 'Đồng bộ Realtime TCP Push đã hoạt động trở lại.');
     } else {
       pushToast(
         'error',
         'Không thể kết nối lại',
-        'Server Listener đang tạm dừng hoặc không phản hồi. Hãy kiểm tra Server Console (/server).',
+        'TCP Server Listener (:9000) đang tạm dừng hoặc không phản hồi. Hãy kiểm tra Server Console.',
       );
     }
     return ok;

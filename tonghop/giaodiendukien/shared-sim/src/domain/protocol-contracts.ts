@@ -77,6 +77,8 @@ export interface ConnectedClientSession {
   client_id: string;
   device_name: string;
   ip_address: string;
+  port?: number;
+  src_endpoint?: string;
   connected_at: string;
   last_seen_at: string;
   status: 'Connected' | 'Disconnected';
@@ -96,6 +98,13 @@ export interface PacketLogEntry {
   status: 'OK' | 'ERROR' | 'PUSH';
   latency_ms: number;
   payload_summary: string;
+  packet_type?: 'REQ' | 'RES' | 'PUSH' | 'PING' | 'PONG' | 'ERR' | string;
+  seq?: number;
+  byte_length?: number;
+  header_hex?: string;
+  src_endpoint?: string;
+  dst_endpoint?: string;
+  raw_payload_preview?: string;
 }
 
 export type ServerPushEventType =

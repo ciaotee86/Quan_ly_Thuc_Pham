@@ -46,9 +46,9 @@ export function App() {
 
   useEffect(() => {
     if (roleMode === 'web-client') {
-      document.title = 'Kho Bếp Gia Đình — Web Client (PC)';
+      document.title = 'Kho Bếp Gia Đình — Desktop Client (TCP :9000)';
     } else if (roleMode === 'server-console') {
-      document.title = 'Quản lý Thực phẩm Gia đình — Server Console (:8080)';
+      document.title = 'Quản lý Thực phẩm Gia đình — Server Console (TCP :9000)';
     }
   }, [roleMode]);
 

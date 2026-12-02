@@ -15,7 +15,17 @@ export * from './protocol/simulated-server-node';
 export * from './protocol/client-transport';
 export {
   compressImageFileToBase64,
+  getNativeBridgeWindow,
+  hasNativeBridge,
+  isLivePythonServerOrigin,
+  isServerAppRole,
+  pythonApiRequest,
   requestAiRecipeSuggestions,
+  waitForNativeBridgeReady,
   type AiRecipeSuggestionResponse,
   type AiSuggestedRecipe,
+  type AndroidTcpBridge,
+  type PyWebViewTcpApi,
+  type PythonPacketTracePayload,
+  type PythonStatusPayload,
 } from './protocol/python-live-bridge';

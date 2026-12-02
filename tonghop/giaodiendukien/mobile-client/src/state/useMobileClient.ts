@@ -3,8 +3,12 @@ import {
   DEFAULT_SIMULATED_DATE,
   DEFAULT_SYSTEM_CONFIG,
   filterFoodLotViews,
+  getNativeBridgeWindow,
   getSharedMobileClientTransport,
+  isLivePythonServerOrigin,
+  pythonApiRequest,
   shiftIsoDate,
+  waitForNativeBridgeReady,
   type AiScanPreset,
   type AiScanResult,
   type AlertsSummary,
@@ -684,32 +688,36 @@ export function useMobileClient() {
     [refreshAllData, showToast, transport],
   );
 
-  // Seamless auto-connect when opened live from Python TCP Server (local :8080 or Cloud HTTPS Render)
+  // Seamless auto-connect when opened via Native TCP Bridge (pywebview / AndroidBridge) or live TCP Server
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof fetch !== 'function') return;
-    const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '').toLowerCase() : '';
-    if (ua.includes('jsdom') || ua.includes('happy-dom')) return;
-    const proto = window.location?.protocol ?? '';
-    const winPort = window.location?.port ?? '';
-    if (proto !== 'http:' && proto !== 'https:') return;
-    if (winPort === '5173' || winPort === '5174') return;
+    if (!isLivePythonServerOrigin()) return;
     if (transport.getSnapshot().connection_state === 'CONNECTED') return;
 
     let cancelled = false;
     void (async () => {
       try {
-        const res = await fetch(`${window.location.origin}/api/status`);
-        if (!res.ok || cancelled) return;
-        const st = (await res.json()) as { lan_ip?: string; port?: number; pairing_pin?: string };
-        const params = new URLSearchParams(window.location.search);
+        await waitForNativeBridgeReady(2000);
+        if (cancelled) return;
+        const res = await pythonApiRequest<{
+          lan_ip?: string;
+          port?: number;
+          tcp_port?: number;
+          pairing_pin?: string;
+        }>('GET', '/api/status');
+        if (!res.ok || !res.data || cancelled) return;
+        const st = res.data;
+        const win = getNativeBridgeWindow();
+        const params = new URLSearchParams(window.location?.search ?? '');
         const pin = params.get('pin') || st.pairing_pin || '4829';
-        const ip = window.location.hostname || st.lan_ip || '127.0.0.1';
-        const port =
-          Number(winPort) ||
-          (proto === 'https:' ? 443 : Number(st.port) || 8080);
-        const bridgeLabel = (
-          window as unknown as { AndroidBridge?: { getDeviceLabel?: () => string } }
-        ).AndroidBridge?.getDeviceLabel?.();
+        const androidHost = win?.AndroidBridge?.getCurrentServerHost?.()?.trim() || '';
+        const ip =
+          st.lan_ip ||
+          androidHost ||
+          (window.location?.hostname && window.location.hostname !== ''
+            ? window.location.hostname
+            : '127.0.0.1');
+        const port = Number(st.tcp_port || st.port || 9000);
+        const bridgeLabel = win?.AndroidBridge?.getDeviceLabel?.();
         const deviceNameParam = params.get('device')?.trim() || bridgeLabel?.trim() || undefined;
         if (cancelled) return;
         await connectToServer({ ip, port, pairing_pin: pin, device_name: deviceNameParam });
@@ -721,7 +729,7 @@ export function useMobileClient() {
     return () => {
       cancelled = true;
     };
-    // Run once on mount in live Python port 8080 mode
+    // Run once on mount in live Python TCP :9000 mode
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

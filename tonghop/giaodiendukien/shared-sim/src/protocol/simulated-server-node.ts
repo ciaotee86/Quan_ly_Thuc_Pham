@@ -3,12 +3,17 @@ import { createInitialDatabaseState } from '../data/sql-seed-dataset';
 import { formatIsoTimestampInTimezone, getTodayInTimezone, shiftIsoDate } from '../domain/calendar-date';
 import {
   fetchPythonHydratedState,
+  getNativeBridgeWindow,
   getPythonApiBase,
+  hasNativeBridge,
   isLivePythonServerOrigin,
   isRealBrowserEnvironment,
+  isServerAppRole,
   mapPythonErrorToProtocolError,
   pythonApiRequest,
   setActivePythonClientId,
+  waitForNativeBridgeReady,
+  type PythonPacketTracePayload,
   type PythonRuntimeControlPayload,
 } from './python-live-bridge';
 import type {
@@ -124,7 +129,14 @@ function createInitialRuntimeState(): PersistedRuntimePayload {
         action: 'PING_HANDSHAKE',
         status: 'OK',
         latency_ms: 18,
-        payload_summary: '192.168.1.10:8080 · Handshake ACK (v1.0.0-sim)',
+        payload_summary: '192.168.1.10:9000 · Frame FEFO 14B Handshake ACK (v1.0.0-sim)',
+        packet_type: 'PING',
+        seq: 1,
+        byte_length: 62,
+        header_hex: '46 45 46 4F 01 04 00 00 00 01 00 00 00 30',
+        src_endpoint: '192.168.1.24:51420',
+        dst_endpoint: '192.168.1.10:9000',
+        raw_payload_preview: '{"action":"PING","device":"Điện thoại Bếp (Demo)"}',
       },
       {
         id: 'pkt-init-2',
@@ -135,6 +147,13 @@ function createInitialRuntimeState(): PersistedRuntimePayload {
         status: 'OK',
         latency_ms: 24,
         payload_summary: 'Trả 12 lô đủ điều kiện FEFO (loại 2 lô quá hạn)',
+        packet_type: 'RES',
+        seq: 2,
+        byte_length: 1420,
+        header_hex: '46 45 46 4F 01 02 00 00 00 02 00 00 05 7E',
+        src_endpoint: '192.168.1.10:9000',
+        dst_endpoint: '192.168.1.24:51420',
+        raw_payload_preview: '{"ok":true,"items_count":12}',
       },
       {
         id: 'pkt-init-3',
@@ -145,6 +164,13 @@ function createInitialRuntimeState(): PersistedRuntimePayload {
         status: 'PUSH',
         latency_ms: 5,
         payload_summary: 'Đồng bộ cảnh báo: 2 quá hạn, 1 cận hạn, 5 sắp hết',
+        packet_type: 'PUSH',
+        seq: 3,
+        byte_length: 128,
+        header_hex: '46 45 46 4F 01 03 00 00 00 03 00 00 00 72',
+        src_endpoint: '192.168.1.10:9000',
+        dst_endpoint: '192.168.1.24:51420',
+        raw_payload_preview: '{"event":"ALERTS_UPDATED","expired":2,"expiring":1,"low":5}',
       },
     ],
   };
@@ -173,6 +199,7 @@ export class SimulatedServerNode {
 
   private pythonLiveEnabled = false;
   private sseSource: EventSource | null = null;
+  private nativePushRegistered = false;
   private statusPollTimer: ReturnType<typeof setInterval> | null = null;
   private backgroundSyncTimer: ReturnType<typeof setInterval> | null = null;
   private syncRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -219,14 +246,15 @@ export class SimulatedServerNode {
   }
 
   private async initPythonLiveBridge(): Promise<void> {
-    // Attach SSE & self-healing version-check safety net immediately
-    this.attachPythonSse();
+    await waitForNativeBridgeReady(2500);
+    // Attach TCP Push / SSE & self-healing version-check safety net immediately
+    this.connectPythonSse();
     this.attachBackgroundSyncSafetyNet();
     const ok = await this.syncFromPythonServer(false);
     if (!ok) return;
     this.pythonLiveEnabled = true;
     this.runtime.simulated_latency_ms = 0;
-    // Remove mock prototype init packet rows so Packet Log reflects 100% live Python TCP/SSE traffic
+    // Remove mock prototype init packet rows so Packet Log reflects 100% live Python TCP Socket traffic
     this.packetLogs = this.packetLogs.filter((p) => !p.id.startsWith('pkt-init-'));
     this.appendPacketLog({
       direction: 'SERVER->PUSH',
@@ -240,7 +268,7 @@ export class SimulatedServerNode {
       type: 'INVENTORY_CHANGED',
       timestamp: this.nowFormatted(),
       source_device: 'Python TCP Server',
-      summary: 'Đã nạp dữ liệu thực tế từ CSDL SQLite (Port 8080)',
+      summary: 'Đã nạp dữ liệu thực tế từ CSDL SQLite (TCP :9000)',
     });
     this.notifyStatusSubscribers();
   }
@@ -249,9 +277,17 @@ export class SimulatedServerNode {
     if (this.lifecycleListenersAttached || typeof window === 'undefined') return;
     this.lifecycleListenersAttached = true;
 
-    const checkIfChanged = () => {
+    let lastTimerCheckAt = 0;
+    const checkIfChanged = (fromTimer = false) => {
       if (!this.pythonLiveEnabled || this.kickedByServerMessage || this.pythonSyncPromise) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (fromTimer) {
+        const nowMs = Date.now();
+        if (this.nativePushRegistered && nowMs - lastTimerCheckAt < 30000) {
+          return;
+        }
+        lastTimerCheckAt = nowMs;
+      }
       if (this.lastSyncedDataVersion <= 0) {
         void this.syncFromPythonServer(true, 'Tự động đồng bộ dữ liệu mới từ máy chủ', 'Thiết bị gia đình');
         return;
@@ -265,19 +301,20 @@ export class SimulatedServerNode {
     };
 
     if (!this.backgroundSyncTimer) {
-      this.backgroundSyncTimer = setInterval(checkIfChanged, 5000);
+      const intervalMs = this.nativePushRegistered ? 30000 : 5000;
+      this.backgroundSyncTimer = setInterval(() => checkIfChanged(true), intervalMs);
     }
 
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
-          checkIfChanged();
+          checkIfChanged(false);
         }
       });
     }
-    window.addEventListener('focus', checkIfChanged);
-    window.addEventListener('online', checkIfChanged);
-    window.addEventListener('fefo:resume', checkIfChanged);
+    window.addEventListener('focus', () => checkIfChanged(false));
+    window.addEventListener('online', () => checkIfChanged(false));
+    window.addEventListener('fefo:resume', () => checkIfChanged(false));
   }
 
   private async syncFromPythonServer(
@@ -331,6 +368,11 @@ export class SimulatedServerNode {
             this.connectedClients = res.connectedClients;
             if (JSON.stringify(this.connectedClients) !== prevSig) metaChanged = true;
           }
+          if (Array.isArray(res.statusPayload?.recent_traces) && res.statusPayload.recent_traces.length > 0) {
+            if (this.mergeRecentTraces(res.statusPayload.recent_traces)) {
+              metaChanged = true;
+            }
+          }
           if (metaChanged) {
             this.notifyStatusSubscribers();
           }
@@ -356,7 +398,10 @@ export class SimulatedServerNode {
         if (res.statusPayload?.runtime_control) {
           this.applyLiveRuntimeControl(res.statusPayload.runtime_control, false);
         }
-        // Only apply HTTP connected_clients if no newer real-time SSE clients_changed arrived mid-flight
+        if (Array.isArray(res.statusPayload?.recent_traces) && res.statusPayload.recent_traces.length > 0) {
+          this.mergeRecentTraces(res.statusPayload.recent_traces);
+        }
+        // Only apply polled connected_clients if no newer real-time push clients_changed arrived mid-flight
         if (Array.isArray(res.connectedClients) && this.liveClientsVersion === clientsVerBefore) {
           this.connectedClients = res.connectedClients;
         }
@@ -426,11 +471,27 @@ export class SimulatedServerNode {
   public disconnectPythonSse(): void {
     const cid = this.activeSseClientId;
     this.activeSseClientId = null;
+    this.nativePushRegistered = false;
     if (this.sseSource) {
       this.sseSource.close();
       this.sseSource = null;
     }
-    if (cid && isRealBrowserEnvironment()) {
+    const win = getNativeBridgeWindow();
+    if (win) {
+      try {
+        if (typeof win.pywebview?.api?.disconnect_tcp_client === 'function') {
+          void Promise.resolve(win.pywebview.api.disconnect_tcp_client(cid ?? '')).catch(() => {});
+          return;
+        }
+        if (typeof win.AndroidBridge?.disconnectTcpClient === 'function') {
+          win.AndroidBridge.disconnectTcpClient(cid ?? '');
+          return;
+        }
+      } catch {
+        // Ignore bridge disconnect error
+      }
+    }
+    if (cid && isRealBrowserEnvironment() && !hasNativeBridge()) {
       void pythonApiRequest('POST', '/api/system/disconnect-client', { client_id: cid });
     }
   }
@@ -459,18 +520,67 @@ export class SimulatedServerNode {
     }
     const wasKicked = this.kickedByServerMessage !== null;
     this.kickedByServerMessage = null;
-    const sseClosed =
-      !this.sseSource ||
-      (typeof EventSource !== 'undefined' && this.sseSource.readyState === EventSource.CLOSED);
-    if (wasKicked || sseClosed || Boolean(deviceLabel && deviceLabel.trim())) {
+    this.pythonLiveEnabled = true;
+    const streamDisconnected = hasNativeBridge()
+      ? !this.nativePushRegistered
+      : !this.sseSource ||
+        (typeof EventSource !== 'undefined' && this.sseSource.readyState === EventSource.CLOSED);
+    if (wasKicked || streamDisconnected || Boolean(deviceLabel && deviceLabel.trim())) {
       if (this.sseSource) {
         this.sseSource.close();
         this.sseSource = null;
       }
-      this.attachPythonSse();
+      this.connectPythonSse();
     }
     await this.syncFromPythonServer(true, 'Đã kết nối lại với Python TCP Server');
     this.notifyStatusSubscribers();
+    return true;
+  }
+
+  private mapTraceToPacketLogEntry(t: PythonPacketTracePayload): PacketLogEntry {
+    const rawDir = String(t.direction || '').toUpperCase();
+    const direction: PacketDirection =
+      rawDir === 'SERVER->CLIENT' || rawDir === 'SERVER->PUSH' || rawDir === 'CLIENT->SERVER'
+        ? (rawDir as PacketDirection)
+        : t.packet_type === 'PUSH'
+          ? 'SERVER->PUSH'
+          : t.packet_type === 'RES' || t.packet_type === 'PONG'
+            ? 'SERVER->CLIENT'
+            : 'CLIENT->SERVER';
+    const rawStatus = String(t.status || '').toUpperCase();
+    const status: PacketLogEntry['status'] =
+      rawStatus === 'ERROR' || t.packet_type === 'ERR'
+        ? 'ERROR'
+        : rawStatus === 'PUSH' || t.packet_type === 'PUSH'
+          ? 'PUSH'
+          : 'OK';
+    return {
+      id: String(t.id || `srv-trace-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
+      timestamp: String(t.timestamp || this.nowFormatted()),
+      direction,
+      device: String(t.device || 'Client'),
+      action: String(t.action || 'TCP'),
+      status,
+      latency_ms: Number(t.latency_ms ?? 1),
+      payload_summary: String(t.payload_summary || ''),
+      ...(t.packet_type ? { packet_type: String(t.packet_type) } : {}),
+      ...(t.seq !== undefined ? { seq: Number(t.seq) } : {}),
+      ...(t.byte_length !== undefined ? { byte_length: Number(t.byte_length) } : {}),
+      ...(t.header_hex ? { header_hex: String(t.header_hex) } : {}),
+      ...(t.src_endpoint ? { src_endpoint: String(t.src_endpoint) } : {}),
+      ...(t.dst_endpoint ? { dst_endpoint: String(t.dst_endpoint) } : {}),
+      ...(t.raw_payload_preview ? { raw_payload_preview: String(t.raw_payload_preview) } : {}),
+    };
+  }
+
+  private mergeRecentTraces(rawTraces: PythonPacketTracePayload[]): boolean {
+    if (!Array.isArray(rawTraces) || rawTraces.length === 0) return false;
+    const existingIds = new Set(this.packetLogs.map((p) => p.id));
+    const incoming = rawTraces
+      .filter((t) => t && t.id && !existingIds.has(String(t.id)))
+      .map((t) => this.mapTraceToPacketLogEntry(t));
+    if (incoming.length === 0) return false;
+    this.packetLogs = [...incoming, ...this.packetLogs].slice(0, MAX_PACKET_LOGS);
     return true;
   }
 
@@ -481,6 +591,8 @@ export class SimulatedServerNode {
       client_id: String(c.client_id ?? ''),
       device_name: String(c.device_name ?? 'Client'),
       ip_address: String(c.ip_address ?? '127.0.0.1'),
+      ...(c.port !== undefined ? { port: Number(c.port) } : {}),
+      ...(c.src_endpoint ? { src_endpoint: String(c.src_endpoint) } : {}),
       connected_at: String(c.connected_at ?? ''),
       last_seen_at: String(c.last_seen_at ?? ''),
       status: c.status === 'Disconnected' ? 'Disconnected' : 'Connected',
@@ -493,6 +605,7 @@ export class SimulatedServerNode {
       lan_ip?: string;
       wifi_ssid?: string;
       connected_clients?: unknown;
+      recent_traces?: PythonPacketTracePayload[];
     }>('GET', '/api/status');
     if (!res.ok || !res.data) return;
     let changed = false;
@@ -511,195 +624,96 @@ export class SimulatedServerNode {
         changed = true;
       }
     }
+    if (Array.isArray(res.data.recent_traces) && res.data.recent_traces.length > 0) {
+      if (this.mergeRecentTraces(res.data.recent_traces)) {
+        changed = true;
+      }
+    }
     if (changed) {
       this.notifyStatusSubscribers();
     }
   }
 
-  private attachPythonSse(): void {
-    if (this.sseSource || typeof EventSource === 'undefined') return;
+  private handlePythonPushEvent(eventName: string, rawPayload: unknown): void {
     try {
-      const pathname = typeof window !== 'undefined' ? (window.location?.pathname ?? '/') : '/';
-      const isMobilePath = pathname.startsWith('/mobile');
-      const isServerPath = pathname.startsWith('/server') || pathname.startsWith('/admin');
-      const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '').toLowerCase() : '';
-      const params =
-        typeof window !== 'undefined' ? new URLSearchParams(window.location?.search ?? '') : null;
-      const queryDevice = params?.get('device')?.trim() || '';
-      let deviceLabel = queryDevice || 'Web Client (PC)';
-      let role: 'client' | 'server' = 'client';
-      let prefix = 'web';
-      if (isMobilePath) {
-        prefix = 'mob';
-        const nativeApkDevice =
-          typeof window !== 'undefined'
-            ? (
-                window as unknown as {
-                  AndroidBridge?: { getDeviceLabel?: () => string };
-                }
-              ).AndroidBridge?.getDeviceLabel?.()
-            : '';
-        if (this.customDeviceLabel) deviceLabel = this.customDeviceLabel;
-        else if (nativeApkDevice && nativeApkDevice.trim()) deviceLabel = nativeApkDevice.trim();
-        else if (ua.includes('iphone')) deviceLabel = 'iPhone (Mobile Client)';
-        else if (ua.includes('ipad')) deviceLabel = 'iPad (Mobile Client)';
-        else if (ua.includes('android')) deviceLabel = 'Android (Mobile Client)';
-        else deviceLabel = 'Mobile Client (Trình duyệt)';
-      } else if (isServerPath) {
-        prefix = 'srv';
-        role = 'server';
-        deviceLabel = 'Server Console';
+      let parsedObj: Record<string, unknown>;
+      if (typeof rawPayload === 'string') {
+        parsedObj = JSON.parse(rawPayload || '{}') as Record<string, unknown>;
+      } else if (rawPayload && typeof rawPayload === 'object') {
+        parsedObj = rawPayload as Record<string, unknown>;
+      } else {
+        parsedObj = {};
       }
-      let cid = `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
-      try {
-        if (typeof window !== 'undefined') {
-          const storage = isMobilePath ? window.localStorage : window.sessionStorage;
-          const key = `fefo_sse_cid_${prefix}_v1`;
-          const saved = storage?.getItem(key)?.trim();
-          if (saved && saved.startsWith(`${prefix}-`)) {
-            cid = saved;
-          } else {
-            storage?.setItem(key, cid);
-          }
-        }
-      } catch {
-        // Ignore storage errors in restricted WebViews
+      // Unwrap outer PUSH envelope `{ event, action, timestamp, data }` if bridge passed it verbatim
+      if (
+        typeof parsedObj.event === 'string' &&
+        parsedObj.data &&
+        typeof parsedObj.data === 'object' &&
+        !Array.isArray(parsedObj.data) &&
+        !('header_hex' in parsedObj)
+      ) {
+        parsedObj = parsedObj.data as Record<string, unknown>;
       }
-      this.activeSseClientId = cid;
-      setActivePythonClientId(cid);
-      const sseUrl = `${getPythonApiBase()}/api/events?client_id=${encodeURIComponent(cid)}&device=${encodeURIComponent(deviceLabel)}&role=${role}`;
-      const es = new EventSource(sseUrl);
-      this.sseSource = es;
 
-      // Instant server disconnect when closing tab or FEFO-Client.exe (even behind Render proxy)
-      if (role !== 'server' && typeof window !== 'undefined') {
-        const notifyUnload = () => {
-          const activeId = this.activeSseClientId;
-          if (!activeId) return;
-          this.activeSseClientId = null;
-          try {
-            if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-              navigator.sendBeacon(
-                `${getPythonApiBase()}/api/system/disconnect-client`,
-                new Blob([JSON.stringify({ client_id: activeId })], { type: 'application/json' }),
-              );
-            }
-          } catch {
-            // ignore
-          }
+      const evt = eventName.trim();
+      if (evt === 'connected') {
+        const parsed = parsedObj as {
+          data_version?: number;
+          connected_clients?: unknown;
+          lan_ip?: string;
+          wifi_ssid?: string;
+          runtime_control?: PythonRuntimeControlPayload;
+          recent_traces?: PythonPacketTracePayload[];
         };
-        window.addEventListener('pagehide', notifyUnload, { once: true });
-        window.addEventListener('beforeunload', notifyUnload, { once: true });
+        if (Array.isArray(parsed.connected_clients)) {
+          this.applyLiveClientsList(parsed.connected_clients);
+        }
+        if (typeof parsed.lan_ip === 'string' && parsed.lan_ip.trim()) {
+          this.db.system_config.server_ip = parsed.lan_ip.trim();
+        }
+        if (typeof parsed.wifi_ssid === 'string') {
+          this.wifiSsid = parsed.wifi_ssid;
+        }
+        if (parsed.runtime_control) {
+          this.applyLiveRuntimeControl(parsed.runtime_control, false);
+        }
+        if (Array.isArray(parsed.recent_traces) && parsed.recent_traces.length > 0) {
+          this.mergeRecentTraces(parsed.recent_traces);
+        }
+        this.notifyStatusSubscribers();
+        if (
+          this.pythonLiveEnabled &&
+          typeof parsed.data_version === 'number' &&
+          parsed.data_version > 0 &&
+          parsed.data_version !== this.lastSyncedDataVersion
+        ) {
+          void this.syncFromPythonServer(true, 'Tự đồng bộ dữ liệu mới nhất sau khi kết nối lại', 'Server Console');
+        }
+        return;
       }
 
-      es.addEventListener('connected', (evt: MessageEvent) => {
-        try {
-          const parsed = JSON.parse(String(evt.data || '{}')) as {
-            data_version?: number;
-            connected_clients?: unknown;
-            lan_ip?: string;
-            wifi_ssid?: string;
-            runtime_control?: PythonRuntimeControlPayload;
-            recent_traces?: Array<{
-              id?: string;
-              timestamp?: string;
-              action?: string;
-              status?: string;
-              latency_ms?: number;
-              device?: string;
-              payload_summary?: string;
-            }>;
-          };
-          if (Array.isArray(parsed.connected_clients)) {
-            this.applyLiveClientsList(parsed.connected_clients);
-          }
-          if (typeof parsed.lan_ip === 'string' && parsed.lan_ip.trim()) {
-            this.db.system_config.server_ip = parsed.lan_ip.trim();
-          }
-          if (typeof parsed.wifi_ssid === 'string') {
-            this.wifiSsid = parsed.wifi_ssid;
-          }
-          if (parsed.runtime_control) {
-            this.applyLiveRuntimeControl(parsed.runtime_control, false);
-          }
-          if (Array.isArray(parsed.recent_traces) && parsed.recent_traces.length > 0) {
-            const existingIds = new Set(this.packetLogs.map((p) => p.id));
-            const incoming = parsed.recent_traces
-              .filter((t) => t.id && !existingIds.has(t.id))
-              .map((t) => ({
-                id: String(t.id),
-                timestamp: String(t.timestamp || this.nowFormatted()),
-                direction: 'CLIENT->SERVER' as const,
-                device: String(t.device || 'Client'),
-                action: String(t.action || 'HTTP'),
-                status: (t.status === 'ERROR' ? 'ERROR' : 'OK') as 'OK' | 'ERROR',
-                latency_ms: Number(t.latency_ms ?? 1),
-                payload_summary: String(t.payload_summary || ''),
-              }));
-            if (incoming.length > 0) {
-              this.packetLogs = [...incoming, ...this.packetLogs].slice(0, 80);
-            }
-          }
-          this.notifyStatusSubscribers();
-          // Reconcile immediately after SSE reconnect if another device mutated while we were briefly offline
-          if (
-            this.pythonLiveEnabled &&
-            typeof parsed.data_version === 'number' &&
-            parsed.data_version > 0 &&
-            parsed.data_version !== this.lastSyncedDataVersion
-          ) {
-            void this.syncFromPythonServer(true, 'Tự đồng bộ dữ liệu mới nhất sau khi kết nối lại', 'Cloud Server');
-          }
-        } catch {
-          // ignore
+      if (evt === 'server_trace') {
+        const t = parsedObj as PythonPacketTracePayload;
+        const entry = this.mapTraceToPacketLogEntry(t);
+        if (this.packetLogs.some((p) => p.id === entry.id)) return;
+        this.packetLogs.unshift(entry);
+        if (this.packetLogs.length > MAX_PACKET_LOGS) {
+          this.packetLogs.length = MAX_PACKET_LOGS;
         }
-      });
+        this.notifyStatusSubscribers();
+        return;
+      }
 
-      es.addEventListener('server_trace', (evt: MessageEvent) => {
-        try {
-          const t = JSON.parse(String(evt.data || '{}')) as {
-            id?: string;
-            timestamp?: string;
-            action?: string;
-            status?: string;
-            latency_ms?: number;
-            device?: string;
-            payload_summary?: string;
-          };
-          const traceId = String(t.id || `srv-trace-${Date.now()}`);
-          if (this.packetLogs.some((p) => p.id === traceId)) return;
-          this.packetLogs.unshift({
-            id: traceId,
-            timestamp: String(t.timestamp || this.nowFormatted()),
-            direction: 'CLIENT->SERVER',
-            device: String(t.device || 'Client'),
-            action: String(t.action || 'HTTP'),
-            status: t.status === 'ERROR' ? 'ERROR' : 'OK',
-            latency_ms: Number(t.latency_ms ?? 1),
-            payload_summary: String(t.payload_summary || ''),
-          });
-          if (this.packetLogs.length > 80) {
-            this.packetLogs.length = 80;
-          }
-          this.notifyStatusSubscribers();
-        } catch {
-          // ignore
-        }
-      });
-
-      es.addEventListener('kicked', (evt: MessageEvent) => {
-        let msg = 'Phiên của bạn đã bị ngắt kết nối từ Server Console.';
-        try {
-          const parsed = JSON.parse(String(evt.data || '{}')) as { message?: string };
-          if (parsed.message) msg = parsed.message;
-        } catch {
-          // ignore
-        }
-        // Close SSE immediately so browser EventSource does NOT auto-reconnect behind the scenes
+      if (evt === 'kicked') {
+        const msg =
+          typeof parsedObj.message === 'string' && parsedObj.message
+            ? parsedObj.message
+            : 'Phiên của bạn đã bị ngắt kết nối từ Server Console.';
         if (this.sseSource) {
           this.sseSource.close();
           this.sseSource = null;
         }
+        this.nativePushRegistered = false;
         this.kickedByServerMessage = msg;
         this.appendPacketLog({
           direction: 'SERVER->PUSH',
@@ -708,6 +722,7 @@ export class SimulatedServerNode {
           status: 'ERROR',
           latency_ms: 1,
           payload_summary: msg,
+          packet_type: 'PUSH',
         });
         this.emitPushEvent({
           type: 'CLIENT_DISCONNECTED',
@@ -717,119 +732,106 @@ export class SimulatedServerNode {
           target_client_id: '*',
         });
         this.notifyStatusSubscribers();
-      });
+        return;
+      }
 
-      es.addEventListener('runtime_changed', (evt: MessageEvent) => {
-        try {
-          const parsed = JSON.parse(String(evt.data || '{}')) as {
-            action?: string;
-            fault?: string;
-            path?: string;
-            runtime_control?: PythonRuntimeControlPayload;
-          };
-          if (parsed.runtime_control) {
-            this.applyLiveRuntimeControl(parsed.runtime_control, true);
-          }
-          if (parsed.action === 'fault_triggered') {
-            this.appendPacketLog({
-              direction: 'SERVER->CLIENT',
-              device: 'Fault Injector',
-              action: `FAULT:${parsed.fault || 'ERROR'}`,
-              status: 'ERROR',
-              latency_ms: 1,
-              payload_summary: `Đã kích hoạt tiêm lỗi ${parsed.fault} cho yêu cầu ${parsed.path || '/api/...'}`,
-            });
-          } else {
-            this.appendPacketLog({
-              direction: 'SERVER->PUSH',
-              device: 'Server Console',
-              action: 'RUNTIME_CONTROL',
-              status: this.runtime.server_running && this.runtime.db_healthy ? 'PUSH' : 'ERROR',
-              latency_ms: 1,
-              payload_summary: `Listener=${this.runtime.server_running ? 'ON' : 'PAUSED'} · DB=${this.runtime.db_healthy ? 'OK' : 'DOWN'} · Fault=${this.runtime.force_next_error}`,
-            });
-          }
-          this.notifyStatusSubscribers();
-        } catch {
-          void this.refreshLiveStatusOnly();
+      if (evt === 'runtime_changed') {
+        const parsed = parsedObj as {
+          action?: string;
+          fault?: string;
+          path?: string;
+          runtime_control?: PythonRuntimeControlPayload;
+        };
+        if (parsed.runtime_control) {
+          this.applyLiveRuntimeControl(parsed.runtime_control, true);
         }
-      });
-
-      es.addEventListener('clients_changed', (evt: MessageEvent) => {
-        try {
-          const parsed = JSON.parse(String(evt.data || '{}')) as {
-            action?: string;
-            device_name?: string;
-            ip_address?: string;
-            connected_clients?: unknown;
-          };
-          if (Array.isArray(parsed.connected_clients)) {
-            this.applyLiveClientsList(parsed.connected_clients);
-          }
-          const isJoin = parsed.action === 'client_connected';
-          const ipLabel = parsed.ip_address ? ` (${parsed.ip_address})` : '';
+        if (parsed.action === 'fault_triggered') {
+          this.appendPacketLog({
+            direction: 'SERVER->CLIENT',
+            device: 'Fault Injector',
+            action: `FAULT:${parsed.fault || 'ERROR'}`,
+            status: 'ERROR',
+            latency_ms: 1,
+            payload_summary: `Đã kích hoạt tiêm lỗi ${parsed.fault} cho yêu cầu ${parsed.path || '/api/...'}`,
+            packet_type: 'ERR',
+          });
+        } else {
           this.appendPacketLog({
             direction: 'SERVER->PUSH',
-            device: parsed.device_name || 'Client LAN',
-            action: isJoin ? 'CLIENT_CONNECTED' : 'CLIENT_DISCONNECTED',
-            status: isJoin ? 'OK' : 'ERROR',
+            device: 'Server Console',
+            action: 'RUNTIME_CONTROL',
+            status: this.runtime.server_running && this.runtime.db_healthy ? 'PUSH' : 'ERROR',
             latency_ms: 1,
-            payload_summary: isJoin
-              ? `Vừa kết nối vào Server${ipLabel}`
-              : `Đã ngắt kết nối khỏi Server${ipLabel}`,
+            payload_summary: `Listener=${this.runtime.server_running ? 'ON' : 'PAUSED'} · DB=${this.runtime.db_healthy ? 'OK' : 'DOWN'} · Fault=${this.runtime.force_next_error}`,
+            packet_type: 'PUSH',
           });
-          this.notifyStatusSubscribers();
-        } catch {
-          void this.syncFromPythonServer(false);
         }
-      });
+        this.notifyStatusSubscribers();
+        return;
+      }
 
-      es.addEventListener('network_changed', (evt: MessageEvent) => {
-        try {
-          const parsed = JSON.parse(String(evt.data || '{}')) as {
-            lan_ip?: string;
-            wifi_ssid?: string;
-          };
-          if (typeof parsed.lan_ip === 'string' && parsed.lan_ip.trim()) {
-            this.db.system_config.server_ip = parsed.lan_ip.trim();
-          }
-          if (typeof parsed.wifi_ssid === 'string') {
-            this.wifiSsid = parsed.wifi_ssid;
-          }
-          this.appendPacketLog({
-            direction: 'SERVER->PUSH',
-            device: 'Network Watcher',
-            action: 'NETWORK_CHANGED',
-            status: 'PUSH',
-            latency_ms: 1,
-            payload_summary: `Tự cập nhật IP LAN mới: ${this.db.system_config.server_ip}:${this.db.system_config.server_port}${this.wifiSsid ? ` (Wi-Fi: ${this.wifiSsid})` : ''}`,
-          });
-          this.notifyStatusSubscribers();
-        } catch {
-          void this.syncFromPythonServer(false);
+      if (evt === 'clients_changed') {
+        const parsed = parsedObj as {
+          action?: string;
+          device_name?: string;
+          ip_address?: string;
+          connected_clients?: unknown;
+        };
+        if (Array.isArray(parsed.connected_clients)) {
+          this.applyLiveClientsList(parsed.connected_clients);
         }
-      });
+        const isJoin = parsed.action === 'client_connected';
+        const ipLabel = parsed.ip_address ? ` (${parsed.ip_address})` : '';
+        this.appendPacketLog({
+          direction: 'SERVER->PUSH',
+          device: parsed.device_name || 'Client LAN',
+          action: isJoin ? 'CLIENT_CONNECTED' : 'CLIENT_DISCONNECTED',
+          status: isJoin ? 'OK' : 'ERROR',
+          latency_ms: 1,
+          payload_summary: isJoin
+            ? `Vừa kết nối vào Server${ipLabel}`
+            : `Đã ngắt kết nối khỏi Server${ipLabel}`,
+          packet_type: 'PUSH',
+        });
+        this.notifyStatusSubscribers();
+        return;
+      }
 
-      const onInventoryUpdated = (evt: MessageEvent) => {
-        let action = 'inventory_updated';
-        let dataVersion = 0;
-        let sourceClientId = '';
-        let actorDevice = '';
-        try {
-          const parsed = JSON.parse(String(evt.data || '{}')) as {
-            action?: string;
-            data_version?: number;
-            source_client_id?: string;
-            actor_device?: string;
-          };
-          if (parsed.action) action = parsed.action;
-          if (typeof parsed.data_version === 'number') dataVersion = parsed.data_version;
-          if (typeof parsed.source_client_id === 'string') sourceClientId = parsed.source_client_id;
-          if (typeof parsed.actor_device === 'string') actorDevice = parsed.actor_device;
-        } catch {
-          // ignore
+      if (evt === 'network_changed') {
+        const parsed = parsedObj as {
+          lan_ip?: string;
+          wifi_ssid?: string;
+        };
+        if (typeof parsed.lan_ip === 'string' && parsed.lan_ip.trim()) {
+          this.db.system_config.server_ip = parsed.lan_ip.trim();
         }
-        // Skip duplicate echo for our own mutation (our mutation handler already syncs atomically)
+        if (typeof parsed.wifi_ssid === 'string') {
+          this.wifiSsid = parsed.wifi_ssid;
+        }
+        this.appendPacketLog({
+          direction: 'SERVER->PUSH',
+          device: 'Network Watcher',
+          action: 'NETWORK_CHANGED',
+          status: 'PUSH',
+          latency_ms: 1,
+          payload_summary: `Tự cập nhật IP LAN mới: ${this.db.system_config.server_ip}:${this.db.system_config.server_port}${this.wifiSsid ? ` (Wi-Fi: ${this.wifiSsid})` : ''}`,
+          packet_type: 'PUSH',
+        });
+        this.notifyStatusSubscribers();
+        return;
+      }
+
+      if (evt === 'inventory_updated' || evt === 'INVENTORY_CHANGED' || evt === 'DATE_CHANGED') {
+        const parsed = parsedObj as {
+          action?: string;
+          data_version?: number;
+          source_client_id?: string;
+          actor_device?: string;
+        };
+        const action = parsed.action || 'inventory_updated';
+        const dataVersion = typeof parsed.data_version === 'number' ? parsed.data_version : 0;
+        const sourceClientId = typeof parsed.source_client_id === 'string' ? parsed.source_client_id : '';
+        const actorDevice = typeof parsed.actor_device === 'string' ? parsed.actor_device : '';
         if (sourceClientId && this.activeSseClientId && sourceClientId === this.activeSseClientId) {
           return;
         }
@@ -851,28 +853,161 @@ export class SimulatedServerNode {
         const summary = actionLabels[action] || `Cập nhật kho theo thời gian thực (${action})`;
         this.appendPacketLog({
           direction: 'SERVER->PUSH',
-          device: 'Realtime SSE (/api/events)',
-          action: `SSE:${action}`,
+          device: 'TCP Push Stream (:9000)',
+          action: `PUSH:${action}`,
           status: 'PUSH',
           latency_ms: 1,
           payload_summary: `${summary}${actorDevice ? ` · ${actorDevice}` : ''}`,
+          packet_type: 'PUSH',
         });
         void this.syncFromPythonServer(true, summary, actorDevice || 'Thiết bị khác');
-      };
+      }
+    } catch {
+      if (eventName === 'runtime_changed') {
+        void this.refreshLiveStatusOnly();
+      } else if (eventName === 'clients_changed' || eventName === 'network_changed') {
+        void this.syncFromPythonServer(false);
+      }
+    }
+  }
 
-      es.addEventListener('inventory_updated', onInventoryUpdated);
-      es.addEventListener('INVENTORY_CHANGED', onInventoryUpdated);
-      es.addEventListener('DATE_CHANGED', onInventoryUpdated);
+  public connectPythonSse(): void {
+    this.attachPythonSse();
+  }
 
-      // On Server Console, keep live client timestamps & network info freshly reconciled every 4s
-      if (isServerPath && !this.statusPollTimer && typeof window !== 'undefined') {
+  private attachPythonSse(): void {
+    try {
+      const win = getNativeBridgeWindow();
+      const nativeBridgeActive = hasNativeBridge();
+      const pathname = typeof window !== 'undefined' ? (window.location?.pathname ?? '/') : '/';
+      const appMode = String(win?.__FEFO_APP_MODE ?? '').trim().toLowerCase();
+      const isServerRole = isServerAppRole();
+      const isMobileContext =
+        !isServerRole &&
+        (appMode === 'mobile' ||
+          Boolean(win?.AndroidBridge) ||
+          pathname.startsWith('/mobile'));
+      const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '').toLowerCase() : '';
+      const params =
+        typeof window !== 'undefined' ? new URLSearchParams(window.location?.search ?? '') : null;
+      const queryDevice = params?.get('device')?.trim() || '';
+      const injectedDeviceName = String(win?.__FEFO_DEVICE_NAME ?? '').trim();
+      let deviceLabel = queryDevice || injectedDeviceName || 'Desktop Client (PC)';
+      let role: 'client' | 'server' = isServerRole ? 'server' : 'client';
+      let prefix = 'web';
+      if (isMobileContext) {
+        prefix = 'mob';
+        const nativeApkDevice = win?.AndroidBridge?.getDeviceLabel?.() ?? '';
+        if (this.customDeviceLabel) deviceLabel = this.customDeviceLabel;
+        else if (injectedDeviceName) deviceLabel = injectedDeviceName;
+        else if (nativeApkDevice && nativeApkDevice.trim()) deviceLabel = nativeApkDevice.trim();
+        else if (ua.includes('iphone')) deviceLabel = 'iPhone (Mobile Client)';
+        else if (ua.includes('ipad')) deviceLabel = 'iPad (Mobile Client)';
+        else if (ua.includes('android')) deviceLabel = 'Android (Mobile Client)';
+        else deviceLabel = 'Mobile Client';
+      } else if (isServerRole) {
+        prefix = 'srv';
+        role = 'server';
+        deviceLabel = injectedDeviceName || 'Server Console';
+      } else if (nativeBridgeActive) {
+        prefix = 'dsk';
+        deviceLabel = this.customDeviceLabel || queryDevice || injectedDeviceName || 'FEFO-Client (.EXE)';
+      }
+
+      let cid = `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
+      try {
+        if (typeof window !== 'undefined') {
+          const storage = isMobileContext ? window.localStorage : window.sessionStorage;
+          const key = `fefo_sse_cid_${prefix}_v1`;
+          const saved = storage?.getItem(key)?.trim();
+          if (saved && saved.startsWith(`${prefix}-`)) {
+            cid = saved;
+          } else {
+            storage?.setItem(key, cid);
+          }
+        }
+      } catch {
+        // Ignore storage errors in restricted WebViews
+      }
+      this.activeSseClientId = cid;
+      setActivePythonClientId(cid);
+
+      if (nativeBridgeActive && win) {
+        win.__onTcpPush = (eventName: string, payload: unknown) => {
+          this.handlePythonPushEvent(eventName, payload);
+        };
+        this.nativePushRegistered = true;
+        if (typeof win.pywebview?.api?.register_tcp_stream === 'function') {
+          void Promise.resolve(
+            win.pywebview.api.register_tcp_stream(cid, deviceLabel, role),
+          ).catch(() => {});
+        } else if (typeof win.AndroidBridge?.registerTcpStream === 'function') {
+          try {
+            win.AndroidBridge.registerTcpStream(cid, deviceLabel, role);
+          } catch {
+            // ignore
+          }
+        }
+        if (isServerRole && !this.statusPollTimer && typeof window !== 'undefined') {
+          setTimeout(() => void this.refreshLiveStatusOnly(), 600);
+          this.statusPollTimer = setInterval(() => {
+            void this.refreshLiveStatusOnly();
+          }, 10000);
+        }
+        return;
+      }
+
+      if (this.sseSource || typeof EventSource === 'undefined') return;
+      const sseUrl = `${getPythonApiBase()}/api/events?client_id=${encodeURIComponent(cid)}&device=${encodeURIComponent(deviceLabel)}&role=${role}`;
+      const es = new EventSource(sseUrl);
+      this.sseSource = es;
+
+      // Instant server disconnect when closing tab
+      if (role !== 'server' && typeof window !== 'undefined') {
+        const notifyUnload = () => {
+          const activeId = this.activeSseClientId;
+          if (!activeId) return;
+          this.activeSseClientId = null;
+          try {
+            if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+              navigator.sendBeacon(
+                `${getPythonApiBase()}/api/system/disconnect-client`,
+                new Blob([JSON.stringify({ client_id: activeId })], { type: 'application/json' }),
+              );
+            }
+          } catch {
+            // ignore
+          }
+        };
+        window.addEventListener('pagehide', notifyUnload, { once: true });
+        window.addEventListener('beforeunload', notifyUnload, { once: true });
+      }
+
+      for (const evtName of [
+        'connected',
+        'server_trace',
+        'kicked',
+        'runtime_changed',
+        'clients_changed',
+        'network_changed',
+        'inventory_updated',
+        'INVENTORY_CHANGED',
+        'DATE_CHANGED',
+      ]) {
+        es.addEventListener(evtName, (evt: MessageEvent) => {
+          this.handlePythonPushEvent(evtName, String(evt.data || '{}'));
+        });
+      }
+
+      // On Server Console, keep live client timestamps & network info freshly reconciled every 10s
+      if (isServerRole && !this.statusPollTimer && typeof window !== 'undefined') {
         setTimeout(() => void this.refreshLiveStatusOnly(), 800);
         this.statusPollTimer = setInterval(() => {
           void this.refreshLiveStatusOnly();
-        }, 4000);
+        }, 10000);
       }
     } catch {
-      // Ignore SSE errors in unsupported environments
+      // Ignore stream initialization errors in unsupported environments
     }
   }
 
@@ -1214,16 +1349,16 @@ export class SimulatedServerNode {
     action: A,
     payload: ProtocolRequestMap[A]['req'],
   ): Promise<ServerResponse<ProtocolRequestMap[A]['res']>> {
-    const pathname = typeof window !== 'undefined' ? (window.location?.pathname ?? '/') : '/';
-    const isServerRoute = pathname.startsWith('/server') || pathname.startsWith('/admin');
+    const isServerRoute = isServerAppRole();
     const queryDevice =
       typeof window !== 'undefined'
         ? new URLSearchParams(window.location?.search ?? '').get('device')?.trim() || ''
         : '';
+    const injectedDeviceName = String(getNativeBridgeWindow()?.__FEFO_DEVICE_NAME ?? '').trim();
     const deviceLabel = this.pythonLiveEnabled
       ? isServerRoute
-        ? 'Server Console'
-        : queryDevice || 'Web Client (PC)'
+        ? injectedDeviceName || 'Server Console'
+        : queryDevice || injectedDeviceName || (hasNativeBridge() ? 'FEFO-Client (.EXE)' : 'Desktop Client (PC)')
       : 'Desktop Server';
     return this.dispatchInternal(action, payload, {
       source: 'desktop',
@@ -1297,7 +1432,7 @@ export class SimulatedServerNode {
       return this.failResponse(err, requestId, elapsed);
     }
 
-    // 1. Check Listener state for client calls (including Web Client PC in live port 8080 mode)
+    // 1. Check Listener state for client calls (including Desktop Client in live TCP :9000 mode)
     const isClientRole =
       caller.source === 'client' ||
       (this.pythonLiveEnabled && caller.client_id !== 'server-console');
@@ -1440,7 +1575,10 @@ export class SimulatedServerNode {
     }
 
     // 4. Forward write mutations (and explicit fault-probed reads / reconnects) to live Python TCP Server
-    if (this.pythonLiveEnabled) {
+    if (
+      this.pythonLiveEnabled ||
+      (action === 'PING_HANDSHAKE' && (isLivePythonServerOrigin() || hasNativeBridge()))
+    ) {
       if (action === 'PING_HANDSHAKE') {
         const hp = payload as ProtocolRequestMap['PING_HANDSHAKE']['req'];
         const reconnected = await this.reconnectToPythonServer(hp?.device_name);
@@ -1450,13 +1588,14 @@ export class SimulatedServerNode {
             {
               code: 'SERVER_STOPPED',
               message: this.runtime.server_running
-                ? 'Không thể kết nối tới Python TCP Server (:8080).'
+                ? 'Không thể kết nối tới Python TCP Server (:9000).'
                 : 'Server Listener đang tạm dừng từ Server Console. Vui lòng bật lại Server.',
             },
             requestId,
             elapsed,
           );
         }
+        this.pythonLiveEnabled = true;
       }
 
       if (action === 'SCAN_FOOD_IMAGE') {
@@ -1553,7 +1692,7 @@ export class SimulatedServerNode {
           action,
           status: 'OK',
           latency_ms: elapsed,
-          payload_summary: `[SQLite Port 8080] ${syncedResult.summary}`,
+          payload_summary: `[SQLite TCP :9000] ${syncedResult.summary}`,
         });
         for (const push of syncedResult.pushEvents) {
           this.emitPushEvent(push);
@@ -1655,7 +1794,7 @@ export class SimulatedServerNode {
         const portNum = Number(p.port);
         const portMatches =
           portNum === this.db.system_config.server_port ||
-          (isLiveOrigin && (portNum === browserPort || portNum === 443 || portNum === 8080));
+          (isLiveOrigin && (portNum === browserPort || portNum === 9000));
         if (!ipMatches || !portMatches) {
           return {
             ok: false,

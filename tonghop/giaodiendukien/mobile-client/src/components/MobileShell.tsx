@@ -12,7 +12,10 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import type { ClientConnectionState } from '@food-mgmt/shared-sim';
+import {
+  isLivePythonServerOrigin,
+  type ClientConnectionState,
+} from '@food-mgmt/shared-sim';
 import { formatIsoDateShort, type MobileScreenId } from '../domain/food-lot-presentation';
 import { BrandLogo } from './BrandLogo';
 import { MobileShareQrModal } from './MobileShareQrModal';
@@ -80,12 +83,7 @@ export function MobileShell({
   const [internalFabMenuOpen, setInternalFabMenuOpen] = useState(false);
   const [shareQrOpen, setShareQrOpen] = useState(false);
   const fabContainerRef = useRef<HTMLDivElement | null>(null);
-  const isLivePythonMode =
-    typeof window !== 'undefined' &&
-    (window.location?.protocol === 'http:' || window.location?.protocol === 'https:') &&
-    window.location?.port !== '5173' &&
-    window.location?.port !== '5174' &&
-    !(typeof navigator !== 'undefined' && /jsdom|happy-dom/i.test(navigator.userAgent || ''));
+  const isLivePythonMode = isLivePythonServerOrigin();
 
   const fabMenuOpen =
     controlledFabMenuOpen !== undefined ? controlledFabMenuOpen : internalFabMenuOpen;
@@ -133,15 +131,10 @@ export function MobileShell({
   const showFab = hasEnteredShell && (currentScreen === 'MOB-01' || currentScreen === 'MOB-02');
   const showOfflineBanner = hasEnteredShell && currentScreen !== 'MOB-00' && !isConnected;
 
-  const isCloudHttps =
-    typeof window !== 'undefined' && window.location?.protocol === 'https:';
-
   const connLabel = isConnecting
     ? 'Đang kết nối'
     : isConnected
-      ? isCloudHttps
-        ? 'Cloud OK'
-        : 'LAN OK'
+      ? 'TCP :9000 OK'
       : 'Ngoại tuyến';
 
   const connClass = isConnecting
@@ -176,11 +169,7 @@ export function MobileShell({
               <h1 className="mob-topbar-title">{SCREEN_TITLES[currentScreen]}</h1>
               <div className="mob-topbar-subrow">
                 <span className="mob-proto-tag">
-                  {isLivePythonMode
-                    ? isCloudHttps
-                      ? 'Maison FEFO · Cloud'
-                      : 'Maison FEFO · LAN'
-                    : 'Maison FEFO'}
+                  {isLivePythonMode ? 'Maison FEFO · TCP LAN' : 'Maison FEFO'}
                 </span>
                 <span className="mob-date-pill mono-num" data-testid="mob-active-date">
                   {formatIsoDateShort(effectiveDate)}

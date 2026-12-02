@@ -4,14 +4,12 @@ import {
   Bell,
   Clock,
   Database,
-  ExternalLink,
   Flame,
   FolderCog,
   History,
   LayoutDashboard,
   Menu,
   Minus,
-  Monitor,
   Package,
   Plus,
   Radio,
@@ -19,7 +17,6 @@ import {
   RotateCcw,
   Server,
   Settings,
-  Smartphone,
   Users,
   PanelBottomClose,
 } from 'lucide-react';
@@ -102,13 +99,8 @@ export function WindowShell({
 }: WindowShellProps) {
   const isWebClient = roleMode === 'web-client';
   const isServerConsole = roleMode === 'server-console';
-  const isLivePort8080 = isLivePythonRuntime();
-  const isCloudHttps =
-    typeof window !== 'undefined' && window.location?.protocol === 'https:';
-  const isEmbeddedDesktopApp =
-    typeof window !== 'undefined' &&
-    Boolean((window as unknown as { pywebview?: unknown }).pywebview);
-  const [showTimeTools, setShowTimeTools] = useState<boolean>(() => !isLivePort8080);
+  const isLiveRuntime = isLivePythonRuntime();
+  const [showTimeTools, setShowTimeTools] = useState<boolean>(() => !isLiveRuntime);
   const [liveClock, setLiveClock] = useState<string>(() => {
     try {
       return new Intl.DateTimeFormat('vi-VN', {
@@ -127,7 +119,7 @@ export function WindowShell({
   });
 
   useEffect(() => {
-    if (!isLivePort8080) return;
+    if (!isLiveRuntime) return;
     const formatNow = () => {
       try {
         return new Intl.DateTimeFormat('vi-VN', {
@@ -149,7 +141,7 @@ export function WindowShell({
       setLiveClock(formatNow());
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [isLivePort8080, status.system_config.timezone]);
+  }, [isLiveRuntime, status.system_config.timezone]);
   const activeClients = status.connected_clients.filter((c) => c.status === 'Connected').length;
   const alertCount = status.alerts_summary.total_alert_badge_count;
   const serverRunning = status.runtime.server_running;
@@ -190,20 +182,16 @@ export function WindowShell({
                     : 'Maison FEFO — Quản lý Thực phẩm'}
               </span>
               <span className="wb-app-tagline">
-                {isServerConsole ? 'Culinary Cloud & Network Console' : 'Tinh hoa Quản trị Kho Bếp'}
+                {isServerConsole
+                  ? 'Pure TCP Socket (:9000) & Telemetry Console'
+                  : 'Tinh hoa Quản trị Kho Bếp'}
               </span>
             </div>
           </div>
           <span className="wb-prototype-pill" data-testid="dsk-prototype-badge">
-            {isCloudHttps
-              ? isWebClient
-                ? 'Cloud Gia đình · Render + Turso'
-                : 'Render Cloud (HTTPS) • Turso Cloud SQLite'
-              : isWebClient
-                ? `Kết nối LAN · ${status.system_config.server_ip}:${status.system_config.server_port}`
-                : status.server_version.includes('python-sqlite')
-                  ? `TCP Socket (Port ${status.system_config.server_port}) • SQLite 3NF`
-                  : 'Client–Server • CSDL SQLite 3NF Schema'}
+            {isWebClient
+              ? `TCP Socket LAN · ${status.system_config.server_ip}:${status.system_config.server_port}`
+              : `TCP :${status.system_config.server_port} · UDP :9001 • SQLite 3NF (WAL)`}
           </span>
         </div>
 
@@ -216,8 +204,8 @@ export function WindowShell({
                 onClick={status.kicked_message || !serverRunning ? onReconnectClient : onQuickRefresh}
                 title={
                   status.kicked_message || !serverRunning
-                    ? 'Đã ngắt kết nối — Bấm để kết nối lại với Server'
-                    : 'Trạng thái kết nối tới Server — Bấm để làm mới'
+                    ? 'Đã ngắt kết nối — Bấm để kết nối lại với TCP Server'
+                    : 'Trạng thái kết nối tới TCP Server — Bấm để làm mới'
                 }
                 data-testid="dsk-listener-pill"
               >
@@ -226,25 +214,10 @@ export function WindowShell({
                   {status.kicked_message
                     ? 'Đã bị ngắt kết nối'
                     : serverRunning
-                      ? isCloudHttps
-                        ? 'Đã kết nối · Cloud'
-                        : `Đã kết nối :${status.system_config.server_port}`
+                      ? `TCP Connected :${status.system_config.server_port}`
                       : 'Server tạm dừng'}
                 </span>
               </button>
-              {!isEmbeddedDesktopApp ? (
-                <a
-                  href="/mobile/"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="wb-chrome-icon-btn"
-                  style={{ width: 'auto', padding: '0 8px', gap: 5, fontSize: 11, textDecoration: 'none', whiteSpace: 'nowrap' }}
-                  title="Mở bản Mobile Client"
-                >
-                  <Smartphone size={13} />
-                  <span>Mobile</span>
-                </a>
-              ) : null}
             </>
           ) : (
             <>
@@ -252,45 +225,16 @@ export function WindowShell({
                 type="button"
                 className={`wb-listener-pill ${serverRunning ? 'is-running' : 'is-stopped'}`}
                 onClick={() => onNavigate('DSK-01')}
-                title="Đi tới bảng giám sát Server Listener"
+                title="Đi tới bảng giám sát TCP Socket Server"
                 data-testid="dsk-listener-pill"
               >
                 <span className={`status-dot ${serverRunning ? 'dot-live' : 'dot-stopped'}`} />
                 <span className="mono-num">
                   {serverRunning
-                    ? isCloudHttps
-                      ? `Cloud Online | ${activeClients} Clients`
-                      : `Listening :${status.system_config.server_port} | ${activeClients} Clients`
+                    ? `Listening :${status.system_config.server_port} | ${activeClients} Clients`
                     : 'Server Stopped'}
                 </span>
               </button>
-
-              {isServerConsole && !isEmbeddedDesktopApp ? (
-                <>
-                  <a
-                    href="/"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="wb-chrome-icon-btn"
-                    style={{ width: 'auto', padding: '0 8px', gap: 5, fontSize: 11, textDecoration: 'none', whiteSpace: 'nowrap' }}
-                    title="Mở Web Client cho người dùng máy tính"
-                  >
-                    <Monitor size={13} />
-                    <span>Client</span>
-                  </a>
-                  <a
-                    href="/mobile/"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="wb-chrome-icon-btn"
-                    style={{ width: 'auto', padding: '0 8px', gap: 5, fontSize: 11, textDecoration: 'none', whiteSpace: 'nowrap' }}
-                    title="Mở Mobile Client"
-                  >
-                    <Smartphone size={13} />
-                    <span>Mobile</span>
-                  </a>
-                </>
-              ) : null}
 
               <button
                 type="button"
@@ -320,7 +264,7 @@ export function WindowShell({
       {/* 2. System Time & Quick Action Bar */}
       <div className="wb-simbar" role="region" aria-label="Thanh thời gian hệ thống và thao tác nhanh">
         <div className="simbar-left">
-          {isLivePort8080 ? (
+          {isLiveRuntime ? (
             <>
               <span className="inline-icon-text t-meta" title={`Múi giờ: ${status.system_config.timezone}`}>
                 <Clock size={14} />
@@ -342,7 +286,7 @@ export function WindowShell({
             </>
           )}
           <span className="inline-icon-text">
-            <span className="t-meta">{isLivePort8080 ? 'Mốc FEFO:' : 'Ngày hệ thống:'}</span>
+            <span className="t-meta">{isLiveRuntime ? 'Mốc FEFO:' : 'Ngày hệ thống:'}</span>
             <strong className="mono-num sim-date-value" data-testid="dsk-sim-effective-date">
               {status.effective_date}
             </strong>
@@ -544,48 +488,6 @@ export function WindowShell({
             </>
           ) : null}
 
-          {isServerConsole ? (
-            <>
-              <div className="sidebar-group-heading">
-                {!sidebarCollapsed ? <span>Mở Ứng dụng Client</span> : <span aria-hidden="true">•••</span>}
-              </div>
-              <div className="sidebar-section">
-                <a
-                  href="/"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="sidebar-nav-btn"
-                  style={{ textDecoration: 'none' }}
-                  title="Mở giao diện Web Client cho máy tính (PC)"
-                >
-                  <Monitor size={18} className="nav-icon" />
-                  {!sidebarCollapsed ? (
-                    <span className="nav-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                      <span>Web Client (PC)</span>
-                      <ExternalLink size={12} />
-                    </span>
-                  ) : null}
-                </a>
-                <a
-                  href="/mobile/"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="sidebar-nav-btn"
-                  style={{ textDecoration: 'none' }}
-                  title="Mở giao diện Mobile Client cho điện thoại"
-                >
-                  <Smartphone size={18} className="nav-icon" />
-                  {!sidebarCollapsed ? (
-                    <span className="nav-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                      <span>Mobile Client</span>
-                      <ExternalLink size={12} />
-                    </span>
-                  ) : null}
-                </a>
-              </div>
-            </>
-          ) : null}
-
           {!sidebarCollapsed ? (
             <div className="sidebar-footer-hints">
               {!isServerConsole ? (
@@ -631,7 +533,7 @@ export function WindowShell({
                     {status.kicked_message ? 'Phiên kết nối đã bị ngắt:' : 'Server đang tạm dừng:'}
                   </strong>{' '}
                   {status.kicked_message ||
-                    'TCP Server (:8080) đang tạm dừng từ Server Console — mọi thao tác kho đang bị khóa.'}
+                    'TCP Server (:9000) đang tạm dừng từ Server Console — mọi thao tác kho đang bị khóa.'}
                 </div>
               </div>
               {onReconnectClient ? (
@@ -708,7 +610,7 @@ export function WindowShell({
 
             <div className="statusbar-right">
               <span className="statusbar-item">
-                <span>Web Client (PC) · Đồng bộ Realtime SSE</span>
+                <span>Desktop Client (PC) · TCP Push (:9000)</span>
               </span>
             </div>
           </>

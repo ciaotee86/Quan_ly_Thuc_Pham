@@ -1,49 +1,54 @@
 @echo off
 chcp 65001 >nul
-title [DEMO BAO CAO] Khoi Dong He Thong Quan Ly Thuc Pham FEFO
+title [DEMO BAO CAO] Khoi Dong He Thong Pure TCP Socket FEFO (:9000)
 echo ======================================================================
 echo   KHOI DONG NHANH DEMO BAO CAO - NHOM THAY BUA MAO SON
-echo   Giao dien moi cua Thinh (Desktop + Mobile) + Python TCP + SQLite 3NF
+echo   Pure Python TCP Socket (:9000) + UDP Discovery (:9001) + SQLite 3NF
+echo   Concept A UI (pywebview local, ZERO HTTP :8080 / ZERO Render)
 echo ======================================================================
 cd /d "%~dp0"
 
-netstat -ano | findstr ":8080 " | findstr "LISTENING" >nul
+netstat -ano | findstr ":9000 " | findstr "LISTENING" >nul
 if %errorlevel%==0 goto SERVER_ALREADY_RUNNING
 
-echo [1/2] Dang bat May chu TCP Socket Server trong cua so rieng...
-start "[MAY CHU] TCP Socket Server - Port 8080" cmd /k "run_server.bat"
+echo [1/3] Dang bat May chu TCP Socket Server (Port 9000 + UDP 9001)...
+start "[MAY CHU] TCP Socket Server - Port 9000 & UDP 9001" cmd /k "run_server.bat"
 
-echo [2/2] Dang cho cong 8080 san sang...
-powershell -NoProfile -Command "for ($i=0; $i -lt 25; $i++) { try { $c = New-Object Net.Sockets.TcpClient('127.0.0.1', 8080); $c.Close(); exit 0 } catch { Start-Sleep -Milliseconds 200 } }; exit 1"
+echo [2/3] Dang cho cong TCP 9000 san sang...
+powershell -NoProfile -Command "for ($i=0; $i -lt 25; $i++) { try { $c = New-Object Net.Sockets.TcpClient('127.0.0.1', 9000); $c.Close(); exit 0 } catch { Start-Sleep -Milliseconds 200 } }; exit 1"
 if not %errorlevel%==0 (
-    echo [CANH BAO] Chua thay cong 8080 mo kip. Hay kiem tra cua so May chu TCP!
+    echo [CANH BAO] Chua thay cong TCP 9000 mo kip. Hay kiem tra cua so May chu TCP!
     pause
     exit /b 1
 )
-goto OPEN_CLIENTS
+goto OPEN_DESKTOP_UIS
 
 :SERVER_ALREADY_RUNNING
-echo [1/2] May chu TCP cong 8080 dang chay san - khong mo trung cua so.
+echo [1/3] May chu TCP cong 9000 dang chay san - khong mo trung cua so.
+echo [2/3] Cong TCP 9000 da san sang.
 
-:OPEN_CLIENTS
-echo Mo Server Console (Giam sat TCP + Clients + QR): http://localhost:8080/server
-start "" "http://localhost:8080/server"
-echo Mo Web Client PC (Nguoi dung May tinh)         : http://localhost:8080/
-start "" "http://localhost:8080/"
-echo Mo Mobile Client (Dien thoai)                  : http://localhost:8080/mobile/
-start "" "http://localhost:8080/mobile/"
+:OPEN_DESKTOP_UIS
+echo [3/3] Dang mo Giao dien Concept A (Server Control + Desktop Client)...
+where pythonw >nul 2>&1
+if %errorlevel%==0 (
+    start "" pythonw desktop-exe/server_desktop_app.py
+    start "" pythonw desktop-exe/client_desktop_app.py
+) else (
+    start "[SERVER UI] Concept A" /min python desktop-exe/server_desktop_app.py
+    start "[CLIENT UI] Concept A" /min python desktop-exe/client_desktop_app.py
+)
 
 echo.
 echo ======================================================================
-echo   DEMO DA SAN SANG (DA TACH RIENG SERVER VA CLIENT)!
-echo   - Server Console (Quan tri TCP) : http://localhost:8080/server
-echo   - Web Client PC (Nguoi dung)    : http://localhost:8080/
-echo   - Mobile Client (Dien thoai)    : http://localhost:8080/mobile/
-echo   - Ket noi dien thoai / may khac : Quet ma QR tren Server Console hoac Mobile
-echo   - Neu dien thoai khong vao duoc LAN, chay quyen Admin file:
-echo     MO_FIREWALL_LAN_8080.bat
-echo   - Demo Console do RTT           : 2_CHAY_CLIENT_CONSOLE.bat
-echo   - Demo Stress Test 20 luong     : 4_KIEM_THU_TRANH_CHAP.bat
-echo   - Dung toan bo va don dep       : 9_DUNG_VA_DON_DEP_HE_THONG.bat
+echo   HE THONG PURE TCP SOCKET (:9000) DA SAN SANG!
+echo   - Cua so lenh Server (fefo-server^>): Quan sat log & go lenh truc tiep
+echo   - Server Control UI (Concept A)    : Ket noi 127.0.0.1:9000 (Socket)
+echo   - Desktop Client UI (Concept A)    : Tu dong do UDP :9001 -> TCP :9000
+echo   - Bat goi tin Wireshark            : loc  tcp.port == 9000
+echo   - Neu dien thoai / may LAN khong ket noi duoc, chay quyen Admin file:
+echo     MO_FIREWALL_LAN_9000.bat
+echo   - Chay Console Client TCP (:9000)  : 2_CHAY_CLIENT_CONSOLE.bat
+echo   - Demo Stress Test 20 luong (:9000): 4_KIEM_THU_TRANH_CHAP.bat
+echo   - Dung toan bo va don dep          : 9_DUNG_VA_DON_DEP_HE_THONG.bat
 echo ======================================================================
 pause

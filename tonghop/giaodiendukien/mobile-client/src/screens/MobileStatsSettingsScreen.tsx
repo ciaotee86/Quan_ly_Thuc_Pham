@@ -10,14 +10,15 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import type {
-  AnalyticsSnapshot,
-  CatalogBundle,
-  ClientTransportSnapshot,
-  FaultInjectionMode,
-  GetAuditLogsResult,
-  SystemConfig,
-  TransactionActionType,
+import {
+  isLivePythonServerOrigin,
+  type AnalyticsSnapshot,
+  type CatalogBundle,
+  type ClientTransportSnapshot,
+  type FaultInjectionMode,
+  type GetAuditLogsResult,
+  type SystemConfig,
+  type TransactionActionType,
 } from '@food-mgmt/shared-sim';
 import {
   formatIsoDateShort,
@@ -406,9 +407,9 @@ export function MobileStatsSettingsScreen({
           )}
         </div>
 
-        {/* Collapsible Network & Fault Test Tools (hidden by default in live port 8080) */}
+        {/* Collapsible Network & Fault Test Tools (hidden by default in live TCP :9000 runtime) */}
         <details
-          open={!(typeof window !== 'undefined' && window.location?.port === '8080')}
+          open={!isLivePythonServerOrigin()}
           style={{
             marginTop: 4,
             padding: 'var(--sp-3)',
