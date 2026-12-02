@@ -1,70 +1,120 @@
-"""Native Windows Desktop Client Application (FEFO-Client.exe).
+"""Native Windows Desktop Client Application (FEFO-Client).
 
-Pure Client Desktop App (zero direct DB access):
-- Defaults to Family Cloud Server (https://fefo-quan-ly-thuc-pham.onrender.com) for 0-config family use.
-- Supports 1-click switching between Cloud (Internet) and Local LAN Server (:8080).
-- Remembers Family Member Name (e.g. "Mẹ", "Bố", "Quang") for clear Audit Log attribution.
-- Built-in parallel Wi-Fi LAN Auto-Discovery when connecting to a local PC server.
+Pure TCP Socket Client Desktop App (Zero HTTP / Zero Port 8080 / Zero Render):
+- Connects ONLY via `server.packet_protocol.TcpJsonClient` (14-byte FEFO Binary Frame)
+  to `<IP_LAN>:9000`.
+- Auto-connect order on startup:
+  1) Saved LAN config `(host, 9000)` if reachable
+  2) UDP LAN Broadcast Discovery (`discover_lan_servers(udp_port=9001, timeout=1.2)`)
+  3) Local loopback `127.0.0.1:9000`
+  If none are reachable, shows the local LAN setup page (`_setup_page_html`).
+- Loads the Concept A Client UI from local disk by inlining CSS/JS directly into HTML
+  (`http_server=False`) and bridging via `ClientTcpBridgeApi`.
 """
 
 from __future__ import annotations
 
-import concurrent.futures
 import json
 import os
+import queue
+import re
 import socket
+import sys
+import threading
+import time
 import urllib.parse
-import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any
 
 import webview
 import webview.menu as wm
 
-DEFAULT_CLOUD_HOST = "fefo-quan-ly-thuc-pham.onrender.com"
-DEFAULT_CLOUD_PORT = 443
-DEFAULT_CLOUD_SCHEME = "https"
-DEFAULT_LAN_PORT = 8080
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if not getattr(sys, "frozen", False) and str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from server.packet_protocol import (
+    DEFAULT_TCP_PORT,
+    DEFAULT_UDP_PORT,
+    TcpJsonClient,
+    discover_lan_servers,
+)
 
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "FEFO_Desktop"
 CONFIG_FILE = CONFIG_DIR / "client_config.json"
 
 
-def _format_base_url(host: str, port: int, scheme: str = "http") -> str:
-    clean_scheme = "https" if scheme.lower() == "https" or port == 443 or host.endswith(".onrender.com") else "http"
-    if (clean_scheme == "https" and port == 443) or (clean_scheme == "http" and port == 80):
-        return f"{clean_scheme}://{host}"
-    return f"{clean_scheme}://{host}:{port}"
+def _resolve_static_root() -> Path:
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        bundle_dir = Path(getattr(sys, "_MEIPASS", exe_dir)).resolve()
+    else:
+        exe_dir = Path(__file__).resolve().parent
+        bundle_dir = exe_dir.parent
+
+    for cand in (exe_dir, exe_dir.parent, bundle_dir):
+        client_dir = cand / "client"
+        if (client_dir / "index.html").is_file():
+            return client_dir
+    return bundle_dir / "client"
+
+
+def _build_device_label(member_name: str = "") -> str:
+    clean_member = member_name.strip()
+    if clean_member:
+        return f"{clean_member} (PC Desktop)"
+    pc_name = socket.gethostname() or "Windows PC"
+    return f"{pc_name} (PC Desktop)"
+
+
+def _sanitize_host(raw_host: str) -> str:
+    clean = str(raw_host or "").strip()
+    if not clean or "onrender.com" in clean.lower():
+        return "127.0.0.1"
+    if "://" in clean:
+        parsed = urllib.parse.urlsplit(clean)
+        clean = parsed.hostname or "127.0.0.1"
+    elif "/" in clean:
+        clean = clean.split("/", 1)[0]
+    if ":" in clean and not clean.startswith("["):
+        clean = clean.split(":", 1)[0].strip()
+    return clean or "127.0.0.1"
+
+
+def _sanitize_port(raw_port: Any) -> int:
+    try:
+        port = int(raw_port)
+    except (TypeError, ValueError):
+        return DEFAULT_TCP_PORT
+    if port in (80, 443, 8080) or not (1 <= port <= 65535):
+        return DEFAULT_TCP_PORT
+    return port
 
 
 def _load_saved_config() -> dict[str, Any]:
     try:
         if CONFIG_FILE.is_file():
             data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-            host = str(data.get("host", DEFAULT_CLOUD_HOST)).strip() or DEFAULT_CLOUD_HOST
-            scheme = str(data.get("scheme", "")).strip().lower()
-            if not scheme:
-                scheme = "https" if host.endswith(".onrender.com") else "http"
-            port = int(data.get("port", 443 if scheme == "https" else DEFAULT_LAN_PORT))
+            host = _sanitize_host(str(data.get("host", "127.0.0.1")))
+            port = _sanitize_port(data.get("port", DEFAULT_TCP_PORT))
             member_name = str(data.get("member_name", "")).strip()
-            if 1 <= port <= 65535:
-                return {"host": host, "port": port, "scheme": scheme, "member_name": member_name}
+            return {"host": host, "port": port, "member_name": member_name}
     except Exception:
         pass
-    return {
-        "host": DEFAULT_CLOUD_HOST,
-        "port": DEFAULT_CLOUD_PORT,
-        "scheme": DEFAULT_CLOUD_SCHEME,
-        "member_name": "",
-    }
+    return {"host": "127.0.0.1", "port": DEFAULT_TCP_PORT, "member_name": ""}
 
 
-def _save_config(host: str, port: int, scheme: str, member_name: str = "") -> None:
+def _save_config(host: str, port: int, member_name: str = "") -> None:
     try:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         CONFIG_FILE.write_text(
             json.dumps(
-                {"host": host, "port": port, "scheme": scheme, "member_name": member_name.strip()},
+                {
+                    "host": _sanitize_host(host),
+                    "port": _sanitize_port(port),
+                    "member_name": member_name.strip(),
+                },
                 ensure_ascii=False,
                 indent=2,
             ),
@@ -74,97 +124,141 @@ def _save_config(host: str, port: int, scheme: str, member_name: str = "") -> No
         pass
 
 
-def _probe_fefo_server(host: str, port: int, timeout: float = 1.5, scheme: str = "http") -> dict[str, Any]:
-    base = _format_base_url(host, port, scheme)
-    url = f"{base}/api/status"
-    try:
-        req = urllib.request.Request(url, headers={"Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            if resp.status == 200:
-                payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
-                if payload.get("ok") or "simulation_date" in payload:
-                    return {
-                        "ok": True,
-                        "host": host,
-                        "port": port,
-                        "scheme": "https" if base.startswith("https://") else "http",
-                        "wifi_ssid": str(payload.get("wifi_ssid") or ""),
-                        "lan_ip": str(payload.get("lan_ip") or host),
-                    }
-    except Exception:
-        pass
-    return {"ok": False, "host": host, "port": port, "scheme": scheme}
-
-
-def _is_tcp_open(host: str, port: int, timeout: float = 0.28) -> bool:
-    try:
-        with socket.create_connection((host, port), timeout=timeout):
-            return True
-    except OSError:
-        return False
-
-
-def _local_ipv4_prefixes() -> list[str]:
-    prefixes: list[str] = []
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("8.8.8.8", 80))
-            ip = s.getsockname()[0]
-            if ip and "." in ip and not ip.startswith("127."):
-                prefixes.append(ip.rsplit(".", 1)[0] + ".")
-    except OSError:
-        pass
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            ip = info[4][0]
-            if ip and "." in ip and not ip.startswith("127.") and not ip.startswith("169.254."):
-                pref = ip.rsplit(".", 1)[0] + "."
-                if pref not in prefixes:
-                    prefixes.append(pref)
-    except OSError:
-        pass
-    return prefixes
-
-
-def _scan_lan_for_server(port: int) -> dict[str, Any]:
-    candidates: list[str] = ["127.0.0.1"]
-    cfg = _load_saved_config()
-    if cfg["scheme"] == "http" and cfg["host"] not in candidates:
-        candidates.append(cfg["host"])
-    for pref in _local_ipv4_prefixes():
-        for i in range(1, 255):
-            ip = f"{pref}{i}"
-            if ip not in candidates:
-                candidates.append(ip)
-
-    def check_ip(ip: str) -> dict[str, Any] | None:
-        if _is_tcp_open(ip, port, timeout=0.25):
-            res = _probe_fefo_server(ip, port, timeout=0.9, scheme="http")
-            if res.get("ok"):
-                return res
+def _resolve_local_asset(static_root: Path, raw_ref: str) -> Path | None:
+    ref = raw_ref.strip()
+    lowered = ref.lower()
+    if not ref or lowered.startswith(("http://", "https://", "//", "data:", "blob:")):
         return None
+    clean = ref.split("?", 1)[0].split("#", 1)[0].lstrip("/")
+    if clean.startswith("./"):
+        clean = clean[2:]
+    if not clean:
+        return None
+    root_resolved = static_root.resolve()
+    candidate = (root_resolved / clean).resolve()
+    if root_resolved not in candidate.parents:
+        return None
+    return candidate if candidate.is_file() else None
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=40) as pool:
-        futures = [pool.submit(check_ip, ip) for ip in candidates]
-        for fut in concurrent.futures.as_completed(futures):
-            found = fut.result()
-            if found:
-                for other in futures:
-                    other.cancel()
-                return found
-    return {"ok": False, "error": f"Không tìm thấy Máy chủ LAN trong mạng Wi-Fi (cổng {port}). Bạn có thể dùng Cloud Gia đình!"}
 
+def _build_inlined_concept_a_html(
+    static_root: Path,
+    app_mode: str,
+    *,
+    extra_globals: dict[str, Any] | None = None,
+) -> str:
+    """Read local `static_root/index.html` and inline local CSS/JS assets (Zero HTTP)."""
+    index_path = static_root / "index.html"
+    if not index_path.is_file():
+        raise FileNotFoundError(f"Không tìm thấy tệp giao diện Concept A: {index_path}")
 
-def _build_client_url(host: str, port: int, scheme: str = "https", member_name: str = "") -> str:
-    clean_member = member_name.strip()
-    if clean_member:
-        label = f"{clean_member} (PC App .EXE)"
+    html_text = index_path.read_text(encoding="utf-8")
+
+    html_text = re.sub(
+        r"""<link\b[^>]*\brel\s*=\s*["']manifest["'][^>]*>""",
+        "",
+        html_text,
+        flags=re.IGNORECASE,
+    )
+
+    def _replace_stylesheet(match: re.Match[str]) -> str:
+        tag = match.group(0)
+        if not re.search(r"""\brel\s*=\s*["']stylesheet["']""", tag, flags=re.IGNORECASE):
+            return tag
+        href_match = re.search(r"""\bhref\s*=\s*["']([^"']+)["']""", tag, flags=re.IGNORECASE)
+        if not href_match:
+            return tag
+        asset_path = _resolve_local_asset(static_root, href_match.group(1))
+        if asset_path is None:
+            return tag
+        css_text = asset_path.read_text(encoding="utf-8")
+        return f"<style>\n{css_text}\n</style>"
+
+    html_text = re.sub(
+        r"<link\b[^>]*>",
+        _replace_stylesheet,
+        html_text,
+        flags=re.IGNORECASE,
+    )
+
+    def _replace_script(match: re.Match[str]) -> str:
+        open_tag = match.group(1)
+        src_match = re.search(r"""\bsrc\s*=\s*["']([^"']+)["']""", open_tag, flags=re.IGNORECASE)
+        if not src_match:
+            return match.group(0)
+        asset_path = _resolve_local_asset(static_root, src_match.group(1))
+        if asset_path is None:
+            return match.group(0)
+        js_text = asset_path.read_text(encoding="utf-8")
+        safe_js = re.sub(r"</script", r"<\/script", js_text, flags=re.IGNORECASE)
+        is_module = bool(re.search(r"""\btype\s*=\s*["']module["']""", open_tag, flags=re.IGNORECASE))
+        tag_start = '<script type="module">' if is_module else "<script>"
+        return f"{tag_start}\n{safe_js}\n</script>"
+
+    html_text = re.sub(
+        r"(<script\b[^>]*>)\s*</script\s*>",
+        _replace_script,
+        html_text,
+        flags=re.IGNORECASE,
+    )
+
+    assignments = [f"window.__FEFO_APP_MODE = {json.dumps(app_mode)};"]
+    if extra_globals:
+        for key, value in extra_globals.items():
+            assignments.append(f"window.{key} = {json.dumps(value, ensure_ascii=False)};")
+    inject_script = f"<script>{' '.join(assignments)}</script>"
+
+    head_match = re.search(r"<head\b[^>]*>", html_text, flags=re.IGNORECASE)
+    if head_match:
+        idx = head_match.end()
+        html_text = html_text[:idx] + "\n    " + inject_script + html_text[idx:]
     else:
-        pc_name = socket.gethostname() or "Windows PC"
-        label = f"{pc_name} (PC App .EXE)"
-    device_label = urllib.parse.quote(label)
-    base = _format_base_url(host, port, scheme)
-    return f"{base}/?mode=client&device={device_label}"
+        html_text = inject_script + "\n" + html_text
+
+    return html_text
+
+
+def _parse_json_object(raw: Any) -> dict[str, Any]:
+    if raw is None or raw == "":
+        return {}
+    if isinstance(raw, dict):
+        return dict(raw)
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if not stripped or stripped == "null":
+            return {}
+        parsed = json.loads(stripped)
+        if isinstance(parsed, dict):
+            return parsed
+        raise ValueError("JSON value must be an object.")
+    raise ValueError("Expected JSON object or string.")
+
+
+def _parse_action_and_query(method: str, path: str) -> tuple[str, dict[str, Any]]:
+    clean_method = str(method or "GET").strip().upper()
+    raw_path = str(path or "").strip()
+    if raw_path.startswith("/"):
+        split = urllib.parse.urlsplit(raw_path)
+        clean_path = split.path or "/"
+        query_dict = {
+            k: vals[-1]
+            for k, vals in urllib.parse.parse_qs(split.query, keep_blank_values=True).items()
+            if vals
+        }
+        return f"{clean_method} {clean_path}", query_dict
+    if raw_path:
+        return raw_path, {}
+    return clean_method, {}
+
+
+def _unwrap_wire_data(res_payload: dict[str, Any], ok: bool) -> Any:
+    if (
+        ok
+        and isinstance(res_payload.get("data"), list)
+        and set(res_payload.keys()) == {"ok", "status_code", "total", "data"}
+    ):
+        return res_payload["data"]
+    return res_payload
 
 
 def _setup_page_html(
@@ -175,50 +269,52 @@ def _setup_page_html(
 ) -> str:
     safe_host = initial_host.replace('"', "&quot;")
     safe_member = initial_member.replace('"', "&quot;")
-    safe_msg = (banner_msg or "Chọn Cloud Gia đình để dùng ngay qua Internet, hoặc Tìm LAN để kết nối tại nhà.").replace("<", "&lt;")
+    safe_msg = (
+        banner_msg
+        or "Bấm Tìm Server LAN (UDP :9001) để tự dò máy chủ trong mạng gia đình, hoặc nhập IP LAN & cổng TCP 9000."
+    ).replace("<", "&lt;")
     return f"""<!DOCTYPE html>
 <html lang="vi">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Kết nối Tủ lạnh Gia đình FEFO</title>
+<title>Kết nối Tủ lạnh Gia đình FEFO — TCP Socket :9000</title>
 <style>
-  * {{ box-sizing: border-box; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }}
-  body {{ margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #F1F5F9; color: #0F172A; }}
-  .card {{ width: 500px; max-width: 94vw; background: #fff; border-radius: 16px; box-shadow: 0 12px 32px rgba(15,23,42,.10); overflow: hidden; border: 1px solid #E2E8F0; }}
-  .hdr {{ background: linear-gradient(135deg, #0F766E, #115E59); color: #fff; padding: 22px 26px; }}
-  .hdr small {{ color: #CCFBF1; font-weight: 700; letter-spacing: .06em; font-size: 11px; }}
+  * {{ box-sizing: border-box; font-family: "Be Vietnam Pro", "Segoe UI", system-ui, -apple-system, sans-serif; }}
+  body {{ margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #F5F1E8; color: #082421; }}
+  .card {{ width: 520px; max-width: 94vw; background: #FFFDF8; border-radius: 16px; box-shadow: 0 14px 34px rgba(8,36,33,.12); overflow: hidden; border: 1px solid #DFD5C2; }}
+  .hdr {{ background: linear-gradient(135deg, #082421, #0E3B35); color: #F5F1E8; padding: 22px 26px; border-bottom: 2px solid #C99F49; }}
+  .hdr small {{ color: #E8C97E; font-weight: 700; letter-spacing: .07em; font-size: 11px; text-transform: uppercase; }}
   .hdr h1 {{ margin: 6px 0 4px; font-size: 20px; }}
-  .hdr p {{ margin: 0; font-size: 13px; color: #E2F8F5; }}
+  .hdr p {{ margin: 0; font-size: 13px; color: #D7E5E1; }}
   .body {{ padding: 20px 26px 24px; display: flex; flex-direction: column; gap: 13px; }}
-  .banner {{ background: #CCFBF1; color: #115E59; border-radius: 10px; padding: 10px 13px; font-size: 13px; line-height: 1.45; }}
-  .banner.err {{ background: #FEF2F2; color: #B91C1C; }}
-  label {{ display: block; font-size: 13px; font-weight: 600; margin-bottom: 5px; color: #334155; }}
+  .banner {{ background: #ECF7F4; color: #0E3B35; border: 1px solid #BEE3DA; border-radius: 10px; padding: 10px 13px; font-size: 13px; line-height: 1.45; }}
+  .banner.err {{ background: #FEF2F2; color: #B91C1C; border-color: #FECACA; }}
+  label {{ display: block; font-size: 13px; font-weight: 600; margin-bottom: 5px; color: #1E3A36; }}
   .row {{ display: flex; gap: 10px; }}
   .row .grow {{ flex: 1; }}
-  .row .port {{ width: 105px; }}
-  input {{ width: 100%; height: 42px; padding: 0 12px; border-radius: 9px; border: 1px solid #CBD5E1; font-size: 14px; outline: none; }}
-  input:focus {{ border-color: #0F766E; box-shadow: 0 0 0 3px rgba(15,118,110,.15); }}
+  .row .port {{ width: 110px; }}
+  input {{ width: 100%; height: 42px; padding: 0 12px; border-radius: 9px; border: 1px solid #CFC3AC; font-size: 14px; background: #FFFFFF; color: #082421; outline: none; }}
+  input:focus {{ border-color: #0E3B35; box-shadow: 0 0 0 3px rgba(201,159,73,.22); }}
   .chips {{ display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }}
-  .chip {{ background: #F1F5F9; color: #334155; border: 1px solid #CBD5E1; border-radius: 999px; padding: 4px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }}
-  .chip:hover {{ background: #CCFBF1; color: #0F766E; border-color: #5EEAD4; }}
+  .chip {{ background: #F5F1E8; color: #082421; border: 1px solid #DFD5C2; border-radius: 999px; padding: 4px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }}
+  .chip:hover {{ background: #EFE6D2; border-color: #C99F49; }}
   button.act {{ height: 44px; border: none; border-radius: 10px; font-size: 14px; font-weight: 600; cursor: pointer; transition: .15s; }}
-  .btn-primary {{ background: #0F766E; color: #fff; width: 100%; }}
-  .btn-primary:hover {{ background: #115E59; }}
-  .btn-cloud {{ background: #0D9488; color: #fff; flex: 1; }}
-  .btn-cloud:hover {{ background: #0F766E; }}
-  .btn-scan {{ background: #F0FDFA; color: #0F766E; border: 1px solid #99F6E4; flex: 1; }}
-  .btn-scan:hover {{ background: #CCFBF1; }}
+  .btn-primary {{ background: #082421; color: #F5F1E8; width: 100%; border: 1px solid #C99F49; }}
+  .btn-primary:hover {{ background: #0E3B35; }}
+  .btn-scan {{ background: #EFE6D2; color: #082421; border: 1px solid #C99F49; width: 100%; }}
+  .btn-scan:hover {{ background: #E7DAC0; }}
   button:disabled {{ opacity: .6; cursor: wait; }}
-  .hint {{ font-size: 12px; color: #64748B; line-height: 1.5; border-top: 1px solid #E2E8F0; padding-top: 10px; }}
+  .hint {{ font-size: 12px; color: #4B5E5A; line-height: 1.5; border-top: 1px solid #E5DCCB; padding-top: 10px; }}
+  code {{ font-family: "JetBrains Mono", Consolas, monospace; background: #F5F1E8; padding: 1px 5px; border-radius: 4px; }}
 </style>
 </head>
 <body>
   <div class="card">
     <div class="hdr">
-      <small>QUẢN LÝ THỰC PHẨM GIA ĐÌNH · DESKTOP APP (.EXE)</small>
-      <h1>Cấu hình Thành viên &amp; Kết nối Server</h1>
-      <p>Đồng bộ tủ lạnh gia đình theo thời gian thực qua Cloud (Render + Turso) hoặc LAN nội bộ</p>
+      <small>MAISON FEFO · PURE TCP SOCKET CLIENT</small>
+      <h1>Cấu hình Thành viên &amp; Kết nối LAN</h1>
+      <p>Giao tiếp trực tiếp TCP Binary Frame 14B (cổng {DEFAULT_TCP_PORT}) &amp; UDP Discovery (cổng {DEFAULT_UDP_PORT})</p>
     </div>
     <div class="body">
       <div id="banner" class="banner">{safe_msg}</div>
@@ -232,24 +328,21 @@ def _setup_page_html(
           <span class="chip" onclick="setMember('Gia đình')">Gia đình</span>
         </div>
       </div>
-      <div class="row">
-        <button id="btnCloud" class="act btn-cloud" onclick="useCloud()">☁️ Cloud Gia đình</button>
-        <button id="btnScan" class="act btn-scan" onclick="scanLan()">🏠 Tìm Server LAN</button>
-      </div>
+      <button id="btnScan" class="act btn-scan" onclick="scanLan()">📡 Tìm Server LAN (UDP :{DEFAULT_UDP_PORT})</button>
       <div class="row">
         <div class="grow">
-          <label for="host">Địa chỉ Server (Cloud HTTPS hoặc IP LAN)</label>
-          <input id="host" value="{safe_host}" placeholder="https://fefo-quan-ly-thuc-pham.onrender.com" />
+          <label for="host">IP LAN Máy chủ</label>
+          <input id="host" value="{safe_host}" placeholder="192.168.1.10 hoặc 127.0.0.1" />
         </div>
         <div class="port">
-          <label for="port">Cổng</label>
+          <label for="port">Cổng TCP</label>
           <input id="port" type="number" value="{initial_port}" />
         </div>
       </div>
-      <button id="btnConn" class="act btn-primary" onclick="doConnect()">Kết nối &amp; Mở Tủ lạnh Gia đình</button>
+      <button id="btnConn" class="act btn-primary" onclick="doConnect()">Kết nối TCP Socket (:{DEFAULT_TCP_PORT})</button>
       <div class="hint">
-        • <b>Cloud Gia đình</b>: dùng mọi lúc mọi nơi qua Internet, không cần bật máy chủ ở nhà.<br/>
-        • <b>Server LAN</b>: chạy cùng <b>FEFO-Server.exe</b> trong mạng Wi-Fi gia đình (cổng <code>8080</code>).
+        • Hệ thống sử dụng giao thức thuần <code>FEFO</code> Frame 14B trên TCP <code>:{DEFAULT_TCP_PORT}</code> (không dùng HTTP).<br/>
+        • Nếu máy chủ đang chạy ở máy khác cùng Wi-Fi, bấm <b>Tìm Server LAN (UDP :{DEFAULT_UDP_PORT})</b>.
       </div>
     </div>
   </div>
@@ -260,34 +353,29 @@ def _setup_page_html(
     el.textContent = text;
     el.className = isErr ? 'banner err' : 'banner';
   }}
-  async function useCloud() {{
-    document.getElementById('host').value = 'https://{DEFAULT_CLOUD_HOST}';
-    document.getElementById('port').value = '443';
-    await doConnect();
-  }}
   async function doConnect() {{
     const host = document.getElementById('host').value.trim();
-    const port = parseInt(document.getElementById('port').value, 10) || 443;
+    const port = parseInt(document.getElementById('port').value, 10) || {DEFAULT_TCP_PORT};
     const member = document.getElementById('member').value.trim();
-    if (!host) {{ setBanner('Vui lòng nhập địa chỉ Server hợp lệ.', true); return; }}
+    if (!host) {{ setBanner('Vui lòng nhập IP LAN Máy chủ hợp lệ.', true); return; }}
     document.getElementById('btnConn').disabled = true;
-    setBanner('Đang kết nối tới ' + host + '...', false);
+    setBanner('Đang bắt tay TCP Frame 14B tới ' + host + ':' + port + '...', false);
     const res = await window.pywebview.api.connect(host, port, member);
     document.getElementById('btnConn').disabled = false;
-    if (!res.ok) setBanner(res.error || 'Không kết nối được tới máy chủ.', true);
+    if (!res.ok) setBanner(res.error || 'Không kết nối được tới máy chủ TCP.', true);
   }}
   async function scanLan() {{
     document.getElementById('btnScan').disabled = true;
-    setBanner('Đang quét mạng Wi-Fi LAN tìm Máy chủ FEFO cổng 8080...', false);
-    const res = await window.pywebview.api.scan_lan(8080);
+    setBanner('Đang phát UDP Broadcast FEFO_DISCOVER tới cổng {DEFAULT_UDP_PORT}...', false);
+    const res = await window.pywebview.api.scan_lan({DEFAULT_UDP_PORT});
     document.getElementById('btnScan').disabled = false;
     if (res.ok) {{
       document.getElementById('host').value = res.host;
       document.getElementById('port').value = res.port;
-      setBanner('Đã tìm thấy Máy chủ LAN tại ' + res.host + ':' + res.port + '! Đang mở...', false);
+      setBanner('Đã tìm thấy Máy chủ LAN tại ' + res.host + ':' + res.port + '! Đang kết nối...', false);
       await doConnect();
     }} else {{
-      setBanner(res.error || 'Không tìm thấy máy chủ LAN.', true);
+      setBanner(res.error || 'Không tìm thấy máy chủ LAN qua UDP :{DEFAULT_UDP_PORT}.', true);
     }}
   }}
 </script>
@@ -295,182 +383,499 @@ def _setup_page_html(
 </html>"""
 
 
+class ClientTcpBridgeApi:
+    """pywebview `js_api` bridging Concept A Client UI to `<IP_LAN>:9000` over `TcpJsonClient`."""
+
+    def __init__(
+        self,
+        static_root: Path,
+        active_endpoint: dict[str, Any],
+        window_holder: dict[str, Any],
+        initial_client: TcpJsonClient | None = None,
+    ) -> None:
+        self._static_root = static_root
+        self._active_endpoint = active_endpoint
+        self._window_holder = window_holder
+        self._lock = threading.RLock()
+        self._client: TcpJsonClient | None = initial_client
+        self._client_id = (
+            initial_client.client_id
+            if initial_client is not None
+            else f"dsk-cli-{uuid.uuid4().hex[:6]}"
+        )
+        self._device_name = _build_device_label(str(active_endpoint.get("member_name", "")))
+        self._role = "client"
+
+        self._push_queue: queue.Queue[tuple[str, Any] | None] = queue.Queue()
+        self._push_stop = threading.Event()
+        self._push_worker = threading.Thread(
+            target=self._push_dispatch_loop,
+            name="fefo-client-ui-push-dispatch",
+            daemon=True,
+        )
+        self._push_worker.start()
+
+        if self._client is not None:
+            self._client.set_push_callback(self._on_tcp_push)
+            self._client._on_disconnect = self._on_tcp_disconnect
+
+    def _push_dispatch_loop(self) -> None:
+        while not self._push_stop.is_set():
+            try:
+                item = self._push_queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if item is None:
+                break
+            event_name, payload = item
+            win = self._window_holder.get("win")
+            if win is None:
+                continue
+            js = (
+                "(function(ev, pl){"
+                "if (typeof window.__onTcpPush === 'function') { window.__onTcpPush(ev, pl); }"
+                f"}})({json.dumps(event_name)}, {json.dumps(payload, ensure_ascii=False, default=str)});"
+            )
+            try:
+                win.evaluate_js(js)
+            except Exception:
+                pass
+
+    def _on_tcp_push(self, push_payload: dict[str, Any]) -> None:
+        if not isinstance(push_payload, dict):
+            return
+        event_name = str(push_payload.get("event") or push_payload.get("action") or "message")
+        data = push_payload.get("data") if "data" in push_payload else push_payload
+        self._push_queue.put((event_name, data))
+
+    def _on_tcp_disconnect(self, reason: str) -> None:
+        with self._lock:
+            if self._client is not None and not self._client.is_connected:
+                self._client = None
+        self._push_queue.put(
+            (
+                "runtime_changed",
+                {
+                    "action": "server_stopped",
+                    "runtime_control": {
+                        "server_running": False,
+                        "db_healthy": False,
+                        "force_next_error": "NONE",
+                    },
+                },
+            )
+        )
+
+    def _build_client_html(self) -> str:
+        host = str(self._active_endpoint.get("host") or "127.0.0.1")
+        port = int(self._active_endpoint.get("port") or DEFAULT_TCP_PORT)
+        device_name = _build_device_label(str(self._active_endpoint.get("member_name", "")))
+        return _build_inlined_concept_a_html(
+            self._static_root,
+            "client",
+            extra_globals={
+                "__FEFO_TCP_HOST": host,
+                "__FEFO_TCP_PORT": port,
+                "__FEFO_UDP_PORT": DEFAULT_UDP_PORT,
+                "__FEFO_DEVICE_NAME": device_name,
+            },
+        )
+
+    def _ensure_connected(self) -> TcpJsonClient:
+        with self._lock:
+            host = str(self._active_endpoint.get("host") or "127.0.0.1")
+            port = int(self._active_endpoint.get("port") or DEFAULT_TCP_PORT)
+            if (
+                self._client is not None
+                and self._client.is_connected
+                and self._client.host == host
+                and self._client.port == port
+            ):
+                return self._client
+
+            if self._client is not None:
+                self._client.close()
+                self._client = None
+
+            client = TcpJsonClient(
+                host=host,
+                port=port,
+                client_id=self._client_id,
+                device_name=self._device_name,
+                role=self._role,
+                timeout=30.0,
+                on_push=self._on_tcp_push,
+                on_disconnect=self._on_tcp_disconnect,
+            )
+            client.connect(send_hello=True)
+            self._client = client
+            return client
+
+    def tcp_request(
+        self,
+        method: str,
+        path: str,
+        payload_json: Any = "{}",
+        headers_json: Any = "{}",
+    ) -> str:
+        started = time.perf_counter()
+        try:
+            payload_dict = _parse_json_object(payload_json)
+            raw_headers = _parse_json_object(headers_json)
+            headers_dict = {str(k).lower(): str(v) for k, v in raw_headers.items() if v is not None}
+            headers_dict.setdefault("x-client-role", self._role)
+            headers_dict.setdefault("x-client-id", self._client_id)
+
+            action_token, query_dict = _parse_action_and_query(method, path)
+            client = self._ensure_connected()
+            res_payload, meta = client.request_with_meta(
+                action_token,
+                payload_dict,
+                query=query_dict,
+                headers=headers_dict,
+            )
+
+            status_code = int(res_payload.get("status_code", 200 if res_payload.get("ok", True) else 500))
+            ok = bool(res_payload.get("ok", status_code < 400)) and status_code < 400
+            latency_ms = max(1, int(round(float(meta.get("rtt_ms", 1.0)))))
+            result_obj = {
+                "ok": ok,
+                "status": status_code,
+                "data": _unwrap_wire_data(res_payload, ok),
+                "error": res_payload.get("error") if not ok else None,
+                "code": res_payload.get("code"),
+                "latency_ms": latency_ms,
+            }
+            return json.dumps(result_obj, ensure_ascii=False, default=str)
+        except TimeoutError as exc:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "status": 504,
+                    "data": None,
+                    "error": str(exc),
+                    "code": "TIMEOUT",
+                    "latency_ms": max(1, int(round((time.perf_counter() - started) * 1000.0))),
+                },
+                ensure_ascii=False,
+            )
+        except (ConnectionError, OSError) as exc:
+            with self._lock:
+                if self._client is not None:
+                    self._client.close()
+                    self._client = None
+            return json.dumps(
+                {
+                    "ok": False,
+                    "status": 0,
+                    "data": None,
+                    "error": str(exc),
+                    "code": "NETWORK_DROP",
+                    "latency_ms": max(1, int(round((time.perf_counter() - started) * 1000.0))),
+                },
+                ensure_ascii=False,
+            )
+        except Exception as exc:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "status": 400,
+                    "data": None,
+                    "error": str(exc),
+                    "code": "BAD_REQUEST",
+                    "latency_ms": max(1, int(round((time.perf_counter() - started) * 1000.0))),
+                },
+                ensure_ascii=False,
+            )
+
+    def register_tcp_stream(
+        self,
+        client_id: str = "",
+        device_name: str = "",
+        role: str = "client",
+    ) -> str:
+        with self._lock:
+            if client_id.strip():
+                self._client_id = client_id.strip()
+            if device_name.strip():
+                self._device_name = device_name.strip()
+            else:
+                self._device_name = _build_device_label(str(self._active_endpoint.get("member_name", "")))
+            self._role = (role or "client").strip().lower() or "client"
+            host = str(self._active_endpoint.get("host") or "127.0.0.1")
+            port = int(self._active_endpoint.get("port") or DEFAULT_TCP_PORT)
+            existing = (
+                self._client
+                if (
+                    self._client is not None
+                    and self._client.is_connected
+                    and self._client.host == host
+                    and self._client.port == port
+                )
+                else None
+            )
+
+        try:
+            if existing is not None:
+                existing.client_id = self._client_id
+                existing.device_name = self._device_name
+                existing.role = self._role
+                existing.set_push_callback(self._on_tcp_push)
+                hello_res = existing.request(
+                    "HELLO",
+                    {
+                        "client_id": self._client_id,
+                        "device_name": self._device_name,
+                        "role": self._role,
+                    },
+                )
+            else:
+                client = self._ensure_connected()
+                hello_res = client.server_hello
+            return json.dumps(
+                {
+                    "ok": True,
+                    "connected": True,
+                    "client_id": self._client_id,
+                    "device_name": self._device_name,
+                    "role": self._role,
+                    "host": host,
+                    "port": port,
+                    "hello": hello_res,
+                },
+                ensure_ascii=False,
+                default=str,
+            )
+        except Exception as exc:
+            return json.dumps(
+                {"ok": False, "connected": False, "error": str(exc), "code": "NETWORK_DROP"},
+                ensure_ascii=False,
+            )
+
+    def disconnect_tcp_client(self) -> str:
+        with self._lock:
+            if self._client is not None:
+                self._client.close()
+                self._client = None
+        return json.dumps({"ok": True, "disconnected": True}, ensure_ascii=False)
+
+    def connect(
+        self,
+        host: str,
+        port: int = DEFAULT_TCP_PORT,
+        member_name: str = "",
+    ) -> dict[str, Any]:
+        clean_host = _sanitize_host(host)
+        resolved_port = _sanitize_port(port)
+        clean_member = str(member_name or "").strip()
+        device_label = _build_device_label(clean_member)
+
+        new_client = TcpJsonClient(
+            host=clean_host,
+            port=resolved_port,
+            client_id=self._client_id,
+            device_name=device_label,
+            role="client",
+            timeout=2.0,
+            on_push=self._on_tcp_push,
+            on_disconnect=self._on_tcp_disconnect,
+        )
+        try:
+            hello_res = new_client.connect(send_hello=True)
+            if not isinstance(hello_res, dict) or not hello_res.get("ok"):
+                new_client.close()
+                return {
+                    "ok": False,
+                    "error": f"Máy chủ {clean_host}:{resolved_port} không phản hồi HELLO FEFO hợp lệ.",
+                }
+        except Exception as exc:
+            new_client.close()
+            return {
+                "ok": False,
+                "error": f"Chưa kết nối được TCP Socket tới {clean_host}:{resolved_port}: {exc}",
+            }
+
+        with self._lock:
+            if self._client is not None:
+                self._client.close()
+            new_client.timeout = 30.0
+            self._client = new_client
+            self._device_name = device_label
+            self._active_endpoint["host"] = clean_host
+            self._active_endpoint["port"] = resolved_port
+            self._active_endpoint["member_name"] = clean_member
+
+        _save_config(clean_host, resolved_port, clean_member)
+        win = self._window_holder.get("win")
+        if win is not None:
+            win.set_title(f"Maison FEFO — Desktop Client ({clean_host}:{resolved_port})")
+            win.load_html(self._build_client_html())
+        return {"ok": True, "host": clean_host, "port": resolved_port}
+
+    def scan_lan(self, udp_port: int = DEFAULT_UDP_PORT) -> dict[str, Any]:
+        target_udp = int(udp_port) if udp_port else DEFAULT_UDP_PORT
+        servers = discover_lan_servers(udp_port=target_udp, timeout=1.2)
+        if not servers:
+            return {
+                "ok": False,
+                "error": f"Không tìm thấy Máy chủ FEFO nào phản hồi UDP Discovery (:{target_udp}). Hãy kiểm tra Server đang chạy TCP :{DEFAULT_TCP_PORT}!",
+            }
+        first = servers[0]
+        return {
+            "ok": True,
+            "host": str(first.get("lan_ip") or first.get("source_ip") or "127.0.0.1"),
+            "port": int(first.get("tcp_port") or DEFAULT_TCP_PORT),
+            "wifi_ssid": str(first.get("wifi_ssid") or ""),
+            "servers": servers,
+        }
+
+    def shutdown(self) -> None:
+        self._push_stop.set()
+        self._push_queue.put(None)
+        self.disconnect_tcp_client()
+
+
+def _try_connect_endpoint(
+    host: str,
+    port: int,
+    member_name: str,
+    timeout: float = 1.2,
+) -> TcpJsonClient | None:
+    client = TcpJsonClient(
+        host=host,
+        port=port,
+        client_id=f"dsk-cli-{uuid.uuid4().hex[:6]}",
+        device_name=_build_device_label(member_name),
+        role="client",
+        timeout=timeout,
+    )
+    try:
+        hello_res = client.connect(send_hello=True)
+        if isinstance(hello_res, dict) and hello_res.get("ok"):
+            client.timeout = 30.0
+            return client
+    except Exception:
+        pass
+    client.close()
+    return None
+
+
+def _auto_connect_startup(active_endpoint: dict[str, Any]) -> TcpJsonClient | None:
+    """Auto-connect order: (1) saved LAN config, (2) UDP :9001 discovery, (3) 127.0.0.1:9000."""
+    member_name = str(active_endpoint.get("member_name") or "")
+    saved_host = _sanitize_host(str(active_endpoint.get("host") or "127.0.0.1"))
+    saved_port = _sanitize_port(active_endpoint.get("port", DEFAULT_TCP_PORT))
+    tried: set[tuple[str, int]] = set()
+
+    # (1) Saved LAN config
+    if saved_host:
+        tried.add((saved_host, saved_port))
+        client = _try_connect_endpoint(saved_host, saved_port, member_name, timeout=1.0)
+        if client is not None:
+            active_endpoint["host"] = saved_host
+            active_endpoint["port"] = saved_port
+            _save_config(saved_host, saved_port, member_name)
+            return client
+
+    # (2) UDP Discovery (:9001)
+    discovered = discover_lan_servers(udp_port=DEFAULT_UDP_PORT, timeout=1.2)
+    for srv in discovered:
+        lan_host = str(srv.get("lan_ip") or srv.get("source_ip") or "").strip()
+        tcp_port = _sanitize_port(srv.get("tcp_port", DEFAULT_TCP_PORT))
+        if not lan_host or (lan_host, tcp_port) in tried:
+            continue
+        tried.add((lan_host, tcp_port))
+        client = _try_connect_endpoint(lan_host, tcp_port, member_name, timeout=1.2)
+        if client is not None:
+            active_endpoint["host"] = lan_host
+            active_endpoint["port"] = tcp_port
+            _save_config(lan_host, tcp_port, member_name)
+            return client
+
+    # (3) Loopback fallback (127.0.0.1:9000)
+    fallback = ("127.0.0.1", DEFAULT_TCP_PORT)
+    if fallback not in tried:
+        client = _try_connect_endpoint(fallback[0], fallback[1], member_name, timeout=1.0)
+        if client is not None:
+            active_endpoint["host"] = fallback[0]
+            active_endpoint["port"] = fallback[1]
+            _save_config(fallback[0], fallback[1], member_name)
+            return client
+
+    return None
+
+
 def main() -> None:
+    static_root = _resolve_static_root()
     cfg = _load_saved_config()
     active_endpoint = dict(cfg)
 
-    # Auto-connect on startup: prefer saved server (defaults to Family Cloud), fallback to localhost:8080
-    initial_url: str | None = None
-    candidates = [
-        (cfg["host"], cfg["port"], cfg["scheme"]),
-        (DEFAULT_CLOUD_HOST, DEFAULT_CLOUD_PORT, DEFAULT_CLOUD_SCHEME),
-        ("127.0.0.1", DEFAULT_LAN_PORT, "http"),
-    ]
-    seen: set[tuple[str, int, str]] = set()
-    for try_host, try_port, try_scheme in candidates:
-        key = (try_host, try_port, try_scheme)
-        if key in seen:
-            continue
-        seen.add(key)
-        probe_timeout = 18.0 if try_scheme == "https" else 1.0
-        probe = _probe_fefo_server(try_host, try_port, timeout=probe_timeout, scheme=try_scheme)
-        if probe.get("ok"):
-            active_endpoint["host"] = try_host
-            active_endpoint["port"] = try_port
-            active_endpoint["scheme"] = str(probe.get("scheme") or try_scheme)
-            _save_config(
-                active_endpoint["host"],
-                active_endpoint["port"],
-                active_endpoint["scheme"],
-                active_endpoint["member_name"],
-            )
-            initial_url = _build_client_url(
-                active_endpoint["host"],
-                active_endpoint["port"],
-                active_endpoint["scheme"],
-                active_endpoint["member_name"],
-            )
-            break
+    initial_client = _auto_connect_startup(active_endpoint)
 
     storage_dir = CONFIG_DIR / "ClientWebView2"
     storage_dir.mkdir(parents=True, exist_ok=True)
 
     window_holder: dict[str, Any] = {"win": None}
+    api = ClientTcpBridgeApi(static_root, active_endpoint, window_holder, initial_client)
 
-    class ClientBridgeApi:
-        def connect(self, host: str, port: int, member_name: str = "") -> dict[str, Any]:
-            clean = str(host).strip()
-            scheme = "http"
-            resolved_port = int(port) if port else DEFAULT_LAN_PORT
-            if clean.startswith("http://") or clean.startswith("https://"):
-                parsed = urllib.parse.urlsplit(clean)
-                scheme = parsed.scheme.lower()
-                clean = parsed.hostname or ""
-                resolved_port = parsed.port if parsed.port else (443 if scheme == "https" else 80)
-            else:
-                if "/" in clean:
-                    clean = clean.split("/", 1)[0]
-                if ":" in clean:
-                    parts = clean.split(":", 1)
-                    clean = parts[0].strip()
-                    try:
-                        resolved_port = int(parts[1].strip())
-                    except ValueError:
-                        pass
-                if clean.endswith(".onrender.com") or resolved_port == 443:
-                    scheme = "https"
-                    resolved_port = 443
-
-            timeout_sec = 22.0 if scheme == "https" else 2.0
-            probe = _probe_fefo_server(clean, resolved_port, timeout=timeout_sec, scheme=scheme)
-            if not probe.get("ok"):
-                extra = " (Nếu Render Free vừa ngủ, đợi 15–25s rồi bấm Kết nối lại!)" if scheme == "https" else ""
-                return {
-                    "ok": False,
-                    "error": f"Chưa kết nối được tới {_format_base_url(clean, resolved_port, scheme)}.{extra}",
-                }
-            active_endpoint["host"] = clean
-            active_endpoint["port"] = resolved_port
-            active_endpoint["scheme"] = scheme
-            active_endpoint["member_name"] = str(member_name or "").strip()
-            _save_config(clean, resolved_port, scheme, active_endpoint["member_name"])
-            win = window_holder.get("win")
-            if win is not None:
-                win.load_url(_build_client_url(clean, resolved_port, scheme, active_endpoint["member_name"]))
-            return {"ok": True}
-
-        def scan_lan(self, port: int) -> dict[str, Any]:
-            return _scan_lan_for_server(int(port) if port else DEFAULT_LAN_PORT)
-
-    api = ClientBridgeApi()
-
-    if initial_url is not None:
-        window = webview.create_window(
-            title="Quản lý Thực phẩm Gia đình — Desktop App",
-            url=initial_url,
-            js_api=api,
-            width=1280,
-            height=820,
-            min_size=(960, 640),
-            background_color="#F8FAFC",
-        )
+    if initial_client is not None:
+        initial_title = f"Maison FEFO — Desktop Client ({active_endpoint['host']}:{active_endpoint['port']})"
+        initial_html = api._build_client_html()
+        bg_color = "#F5F1E8"
     else:
-        cur_display = (
-            active_endpoint["host"]
-            if active_endpoint["scheme"] == "http"
-            else _format_base_url(active_endpoint["host"], active_endpoint["port"], active_endpoint["scheme"])
+        initial_title = "Maison FEFO — Kết nối Server LAN (:9000)"
+        initial_html = _setup_page_html(
+            active_endpoint["host"],
+            active_endpoint["port"],
+            active_endpoint["member_name"],
+            "Chưa tìm thấy Server TCP :9000 tự động. Bấm Tìm Server LAN (UDP :9001) hoặc nhập IP LAN.",
         )
-        window = webview.create_window(
-            title="Quản lý Thực phẩm Gia đình — Desktop App",
-            html=_setup_page_html(
-                cur_display,
-                active_endpoint["port"],
-                active_endpoint["member_name"],
-                "Chưa kết nối được tự động. Hãy bấm Cloud Gia đình hoặc Tìm Server LAN.",
-            ),
-            js_api=api,
-            width=1280,
-            height=820,
-            min_size=(960, 640),
-            background_color="#F1F5F9",
-        )
+        bg_color = "#F5F1E8"
 
+    window = webview.create_window(
+        title=initial_title,
+        html=initial_html,
+        js_api=api,
+        width=1280,
+        height=820,
+        min_size=(960, 640),
+        background_color=bg_color,
+    )
     window_holder["win"] = window
 
-    def switch_to_cloud() -> None:
-        active_endpoint["host"] = DEFAULT_CLOUD_HOST
-        active_endpoint["port"] = DEFAULT_CLOUD_PORT
-        active_endpoint["scheme"] = DEFAULT_CLOUD_SCHEME
-        _save_config(
-            DEFAULT_CLOUD_HOST,
-            DEFAULT_CLOUD_PORT,
-            DEFAULT_CLOUD_SCHEME,
-            active_endpoint["member_name"],
-        )
-        window.load_url(
-            _build_client_url(
-                DEFAULT_CLOUD_HOST,
-                DEFAULT_CLOUD_PORT,
-                DEFAULT_CLOUD_SCHEME,
-                active_endpoint["member_name"],
-            )
-        )
-
-    def switch_to_local_lan() -> None:
-        res = _scan_lan_for_server(DEFAULT_LAN_PORT)
+    def scan_and_connect_lan() -> None:
+        res = api.scan_lan(DEFAULT_UDP_PORT)
         if res.get("ok"):
-            active_endpoint["host"] = res["host"]
-            active_endpoint["port"] = res["port"]
-            active_endpoint["scheme"] = "http"
-            _save_config(res["host"], res["port"], "http", active_endpoint["member_name"])
-            window.load_url(_build_client_url(res["host"], res["port"], "http", active_endpoint["member_name"]))
-        else:
-            open_server_picker()
+            conn_res = api.connect(
+                str(res["host"]),
+                int(res["port"]),
+                str(active_endpoint.get("member_name") or ""),
+            )
+            if conn_res.get("ok"):
+                return
+        open_server_picker()
 
     def open_server_picker() -> None:
-        cur_display = (
-            active_endpoint["host"]
-            if active_endpoint["scheme"] == "http"
-            else _format_base_url(active_endpoint["host"], active_endpoint["port"], active_endpoint["scheme"])
-        )
+        api.disconnect_tcp_client()
+        window.set_title("Maison FEFO — Kết nối Server LAN (:9000)")
         window.load_html(
             _setup_page_html(
-                cur_display,
-                active_endpoint["port"],
-                active_endpoint["member_name"],
-                f"Đang kết nối: {_format_base_url(active_endpoint['host'], active_endpoint['port'], active_endpoint['scheme'])}. Bạn có thể đổi Tên thành viên hoặc chuyển Cloud ↔ LAN.",
+                str(active_endpoint.get("host") or "127.0.0.1"),
+                int(active_endpoint.get("port") or DEFAULT_TCP_PORT),
+                str(active_endpoint.get("member_name") or ""),
+                f"Máy chủ hiện tại: {active_endpoint.get('host')}:{active_endpoint.get('port')}. "
+                "Bạn có thể đổi Tên thành viên, quét UDP :9001 hoặc nhập IP LAN khác.",
             )
         )
 
     def reload_client() -> None:
-        window.load_url(
-            _build_client_url(
-                active_endpoint["host"],
-                active_endpoint["port"],
-                active_endpoint["scheme"],
-                active_endpoint["member_name"],
-            )
+        res = api.connect(
+            str(active_endpoint.get("host") or "127.0.0.1"),
+            int(active_endpoint.get("port") or DEFAULT_TCP_PORT),
+            str(active_endpoint.get("member_name") or ""),
         )
+        if not res.get("ok"):
+            open_server_picker()
 
     def quit_client() -> None:
         window.destroy()
@@ -479,22 +884,25 @@ def main() -> None:
         wm.Menu(
             "Kết nối",
             [
-                wm.MenuAction("Dùng Cloud Gia đình (Render.com)", switch_to_cloud),
-                wm.MenuAction("Tìm & Dùng Server LAN Tại nhà", switch_to_local_lan),
-                wm.MenuAction("Đổi Tên thành viên / Cấu hình Server", open_server_picker),
+                wm.MenuAction("Quét & Kết nối Server LAN (UDP :9001)", scan_and_connect_lan),
+                wm.MenuAction("Đổi Tên thành viên / Đổi IP Server", open_server_picker),
                 wm.MenuSeparator(),
-                wm.MenuAction("Tải lại ứng dụng", reload_client),
+                wm.MenuAction("Tải lại", reload_client),
                 wm.MenuAction("Thoát", quit_client),
             ],
         ),
     ]
 
-    webview.start(
-        gui="edgechromium",
-        menu=menu_items,
-        private_mode=False,
-        storage_path=str(storage_dir),
-    )
+    try:
+        webview.start(
+            gui="edgechromium",
+            menu=menu_items,
+            http_server=False,
+            private_mode=False,
+            storage_path=str(storage_dir),
+        )
+    finally:
+        api.shutdown()
 
 
 if __name__ == "__main__":
