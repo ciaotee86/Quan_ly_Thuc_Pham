@@ -99,6 +99,8 @@ export function DashboardServerScreen({
   );
   const [customEnd, setCustomEnd] = useState(status.effective_date);
   const [traceFilter, setTraceFilter] = useState<'all' | 'db' | 'network'>('all');
+  const [traceSearch, setTraceSearch] = useState('');
+  const [expandAllPackets, setExpandAllPackets] = useState(false);
   const [copiedWireshark, setCopiedWireshark] = useState(false);
   const prevEffectiveDateRef = useRef(status.effective_date);
 
@@ -223,426 +225,257 @@ export function DashboardServerScreen({
     }
   };
 
+  const formatPrettyJson = (raw?: string): string => {
+    if (!raw) return '';
+    try {
+      const parsed = JSON.parse(raw);
+      return JSON.stringify(parsed, null, 2);
+    } catch {
+      return raw;
+    }
+  };
+
   if (isServerConsole) {
+    const cleanQuery = traceSearch.trim().toLowerCase();
+    const visiblePackets = cleanQuery
+      ? filteredPacketLogs.filter((pkt) => {
+          const hay = [
+            pkt.action,
+            pkt.device,
+            pkt.src_endpoint,
+            pkt.dst_endpoint,
+            pkt.payload_summary,
+            pkt.raw_payload_preview,
+            pkt.seq !== undefined ? `#${pkt.seq}` : '',
+            pkt.packet_type,
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+          return hay.includes(cleanQuery);
+        })
+      : filteredPacketLogs;
+
     return (
-      <div className="screen-stack" data-testid="dsk-screen-DSK-01">
-        <section className="lux-hero-banner" aria-label="Trung tâm Giám sát Máy chủ TCP">
-          <div className="lux-hero-left">
-            <BrandLogo size={50} />
-            <div>
-              <div className="lux-hero-eyebrow">
-                <Sparkles size={12} />
-                <span>Maison FEFO · Trung tâm Điều phối TCP Socket Server</span>
-              </div>
-              <h1 className="lux-hero-title">Bảng Giám sát &amp; Điều khiển TCP Server</h1>
-              <p className="lux-hero-desc">
-                TCP Socket: <strong className="mono-num" style={{ color: '#F5E1A8' }}>0.0.0.0:{serverPort}</strong>{' '}
-                (<strong className="mono-num">{status.system_config.server_ip}:{serverPort}</strong>) ·
-                UDP Discovery: <strong className="mono-num" style={{ color: '#F5E1A8' }}>:9001</strong> ·
-                {status.wifi_ssid ? (
-                  <>
-                    {' '}Wi-Fi: <strong style={{ color: '#F5E1A8' }}>{status.wifi_ssid}</strong> ·
-                  </>
-                ) : null}
-                {' '}CSDL: <strong className="mono-num" style={{ color: '#F5E1A8' }}>SQLite 3NF Local (WAL + RLock)</strong>
-              </p>
+      <section
+        className="server-trace-fullscreen"
+        data-testid="dsk-screen-DSK-01"
+        aria-label="Packet Trace Inspector toàn màn hình"
+      >
+        <header className="server-trace-header">
+          <div className="server-trace-title-block">
+            <div className="inline-icon-text" style={{ gap: 8 }}>
+              <Terminal size={18} className="text-accent" />
+              <h1 className="server-trace-title">
+                Packet Trace Inspector — TCP :{serverPort} ({visiblePackets.length})
+              </h1>
+              <span className={`badge ${serverRunning ? 'badge-fresh' : 'badge-urgent'} mono-num`}>
+                {serverRunning ? `Listening :${serverPort}` : 'Stopped'}
+              </span>
             </div>
+            <p className="t-meta" style={{ marginTop: 3 }}>
+              Bắt trọn Frame nhị phân 14-byte <code>FEFO</code> + JSON UTF-8 · LAN:{' '}
+              <strong className="mono-num">{status.system_config.server_ip}:{serverPort}</strong> · UDP{' '}
+              <strong className="mono-num">:9001</strong> ·{' '}
+              <strong className="mono-num">{activeClients.length}</strong> Clients online
+            </p>
           </div>
 
-          <div className="lux-hero-actions">
+          <div className="server-trace-header-actions">
             <button
               type="button"
-              className={`btn btn-sm ${serverRunning ? 'btn-danger' : 'btn-lux-gold'}`}
+              className={`btn btn-sm ${serverRunning ? 'btn-danger' : 'btn-primary'}`}
               onClick={onToggleServerRunning}
               data-testid="dsk-server-toggle-listener"
-              style={{ height: 36, padding: '0 14px', borderRadius: 10 }}
             >
               {serverRunning ? <Square size={12} /> : <Play size={12} />}
-              <span>{serverRunning ? `Tạm dừng TCP :${serverPort}` : `Bật TCP :${serverPort}`}</span>
+              <span>{serverRunning ? `Tạm dừng :${serverPort}` : `Bật :${serverPort}`}</span>
             </button>
             <button
               type="button"
-              className="btn-lux-outline"
+              className="btn btn-secondary btn-sm mono-num"
               onClick={handleCopyWireshark}
-              title={`Copy bộ lọc Wireshark: ${wiresharkFilter}`}
+              data-testid="dsk-copy-wireshark-filter"
+              title="Copy bộ lọc Wireshark vào Clipboard"
             >
-              {copiedWireshark ? <Check size={14} /> : <Copy size={14} />}
-              <span className="mono-num">
-                {copiedWireshark ? 'Đã copy Wireshark!' : wiresharkFilter}
-              </span>
+              {copiedWireshark ? <Check size={12} /> : <Copy size={12} />}
+              <span>{copiedWireshark ? 'Đã copy' : `Wireshark: ${wiresharkFilter}`}</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setExpandAllPackets((prev) => !prev)}
+              data-testid="dsk-server-expand-all"
+            >
+              <span>{expandAllPackets ? 'Thu gọn Hex/JSON' : 'Mở rộng hết Hex/JSON'}</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={onClearPacketLogs}
+              data-testid="dsk-server-clear-logs"
+            >
+              <Trash2 size={12} />
+              <span>Xóa log</span>
             </button>
           </div>
-        </section>
+        </header>
 
-        {/* 4 Server-focused KPI Tiles */}
-        <div className="kpi-grid">
-          <div className="hairline-card kpi-tile">
-            <div className="kpi-top">
-              <span className="kpi-label">TCP Socket Server</span>
-              <Radio size={16} className={serverRunning ? 'kpi-icon-teal' : 'kpi-icon-red'} />
-            </div>
-            <div className="kpi-num kpi-value" style={{ fontSize: 22 }}>
-              {serverRunning ? `Listening :${serverPort}` : 'Stopped'}
-            </div>
-            <div className="kpi-sub mono-num">
-              <span>0.0.0.0:{serverPort} · Frame FEFO 14B · PIN {status.system_config.pairing_pin}</span>
-            </div>
+        <div className="server-trace-toolbar">
+          <div className="trace-filter-bar" role="tablist" aria-label="Bộ lọc nhật ký gói tin" style={{ marginBottom: 0 }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${traceFilter === 'all' ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setTraceFilter('all')}
+            >
+              Tất cả ({status.packet_logs.length})
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${traceFilter === 'db' ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setTraceFilter('db')}
+              data-testid="dsk-trace-filter-db"
+            >
+              GHI CSDL ({dbWriteCount})
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${traceFilter === 'network' ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setTraceFilter('network')}
+            >
+              MẠNG / PUSH / LỖI ({networkPushErrCount})
+            </button>
           </div>
 
-          <div className="hairline-card kpi-tile">
-            <div className="kpi-top">
-              <span className="kpi-label">UDP LAN Discovery</span>
-              <Activity size={16} className="kpi-icon-teal" />
-            </div>
-            <div className="kpi-num kpi-value" style={{ fontSize: 22 }}>
-              Discovery :9001
-            </div>
-            <div className="kpi-sub mono-num">
-              <span>LAN {status.system_config.server_ip}:{serverPort}{status.wifi_ssid ? ` · ${status.wifi_ssid}` : ''}</span>
-            </div>
-          </div>
-
-          <div className="hairline-card kpi-tile">
-            <div className="kpi-top">
-              <span className="kpi-label">Thiết bị Client kết nối</span>
-              <Smartphone size={16} className="kpi-icon-info" />
-            </div>
-            <div className="kpi-num kpi-value">{activeClients.length}</div>
-            <div className="kpi-sub">
-              <span>Console (.py) · Desktop (.EXE) · Android (.APK)</span>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            className="hairline-card kpi-tile"
-            onClick={() => onNavigate('DSK-07')}
-          >
-            <div className="kpi-top">
-              <span className="kpi-label">SQLite 3NF Local (WAL)</span>
-              <Database size={16} className={dbHealthy ? 'kpi-icon-teal' : 'kpi-icon-red'} />
-            </div>
-            <div className="kpi-num kpi-value" style={{ fontSize: 22 }}>
-              {dbHealthy ? 'Connected' : 'Offline'}
-            </div>
-            <div className="kpi-sub">
-              <ArrowUpRight size={13} />
-              <span>
-                <strong className="mono-num">{stats?.kpi.active_lot_count ?? 0}</strong> lô active ·{' '}
-                <strong className="mono-num">{status.packet_logs.length}</strong> gói TCP ·{' '}
-                <span className="mono-num">{status.effective_date}</span>
-              </span>
-            </div>
-          </button>
+          <input
+            type="search"
+            className="server-trace-search mono-num"
+            value={traceSearch}
+            onChange={(e) => setTraceSearch(e.target.value)}
+            placeholder="Lọc nhanh theo Action, IP, Thiết bị, #Seq, Payload..."
+            aria-label="Lọc gói tin TCP"
+            data-testid="dsk-server-trace-search"
+          />
         </div>
 
-        {/* Dedicated 2-Column Server Monitor: Left = Clients & QR LAN | Right = Packet Trace Inspector */}
-        <div className="dashboard-bottom-grid">
-          <section className="hairline-card panel-card" style={{ minWidth: 0, overflow: 'hidden' }}>
-            <div className="panel-header">
-              <div>
-                <h2 className="t-card-title">
-                  Thiết bị Client đang kết nối ({status.connected_clients.length})
-                </h2>
-                <p className="t-meta">
-                  Danh sách thời gian thực các phiên TCP Socket từ Console, PC (.EXE) và Android (.APK)
-                </p>
-              </div>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={onToggleQrModal}
-                data-testid="dsk-server-show-qr"
-              >
-                <QrCode size={13} />
-                <span>{!qrModalOpen ? 'Ẩn mã QR' : 'Hiện mã QR'}</span>
-              </button>
+        <div
+          className="packet-console server-trace-console"
+          data-testid="dsk-packet-log-list"
+        >
+          {visiblePackets.length === 0 ? (
+            <div className="packet-empty mono-num" style={{ padding: '48px 16px', fontSize: 13 }}>
+              {traceSearch.trim()
+                ? `-- Không tìm thấy gói tin khớp từ khóa "${traceSearch.trim()}" --`
+                : traceFilter === 'db'
+                  ? '-- Chưa có thao tác ghi CSDL nào từ Client. Hãy thử thêm/xuất thực phẩm ở Desktop Client, Admin, APK hoặc Console! --'
+                  : '-- Đang lắng nghe TCP :9000... Chưa có gói tin nào được ghi nhận --'}
             </div>
-
-            {!qrModalOpen ? (
-              <div className="monitor-qr-panel" style={{ marginBottom: 14 }}>
-                <PairingQrCode
-                  ip={status.system_config.server_ip}
-                  port={serverPort}
-                  pin={status.system_config.pairing_pin}
-                  wifiSsid={status.wifi_ssid}
-                  size={120}
-                />
-                <div className="qr-info-col">
-                  <div className="t-card-title">
-                    Kết nối TCP Socket LAN {status.wifi_ssid ? `(${status.wifi_ssid})` : ''}
-                  </div>
-                  <div className="t-meta">
-                    Các thiết bị trong cùng mạng LAN tự dò qua UDP Broadcast <code>:9001</code> hoặc quét QR JSON để kết nối trực tiếp tới cổng TCP <code>:{serverPort}</code>:
-                  </div>
-                  <div className="qr-kv-list mono-num">
-                    <span><strong>TCP Endpoint:</strong> {status.system_config.server_ip}:{serverPort}</span>
-                    <span><strong>UDP Auto-Discovery:</strong> 0.0.0.0:9001 (FEFO_DISCOVER)</span>
-                    <span><strong>Pairing PIN:</strong> {status.system_config.pairing_pin}</span>
-                    <span>
-                      <strong>Wireshark Filter:</strong> <code>{wiresharkFilter}</code>
+          ) : (
+            visiblePackets.slice(0, 150).map((pkt) => {
+              const meta = classifyPacket(pkt);
+              const hasHexOrPayload = Boolean(pkt.header_hex || pkt.raw_payload_preview);
+              const prettyPayload = formatPrettyJson(pkt.raw_payload_preview);
+              return (
+                <div
+                  key={`${pkt.id}-${expandAllPackets ? 'open' : 'closed'}`}
+                  className={`packet-line server-trace-row mono-num ${meta.rowClass}`}
+                >
+                  <div className="packet-line-head server-trace-row-head">
+                    <span className="pkt-time">{pkt.timestamp.slice(11)}</span>
+                    <span className={`pkt-status ${meta.badgeClass}`}>
+                      {meta.pktBadge}
                     </span>
+                    {meta.isDbWrite ? (
+                      <span className="pkt-status is-db">GHI CSDL</span>
+                    ) : null}
+                    {pkt.seq !== undefined ? (
+                      <span className="pkt-meta-chip">#{pkt.seq}</span>
+                    ) : null}
+                    {pkt.byte_length !== undefined ? (
+                      <span className="pkt-meta-chip">{pkt.byte_length}B</span>
+                    ) : null}
+                    {pkt.src_endpoint && pkt.dst_endpoint ? (
+                      <span className="pkt-endpoint">
+                        {pkt.src_endpoint} → {pkt.dst_endpoint}
+                      </span>
+                    ) : null}
+                    <span className="pkt-action">{pkt.action}</span>
+                    <span className="pkt-latency">{pkt.latency_ms}ms</span>
                   </div>
-                </div>
-              </div>
-            ) : null}
 
-            {status.connected_clients.length === 0 ? (
-              <div className="empty-well">
-                <span>
-                  Chưa có thiết bị Client nào kết nối. Hãy mở <strong>FEFO-Client (.EXE)</strong>, <strong>Android APK</strong>, hoặc chạy <code>python client/tcp_client.py</code> để kết nối tới <code>{status.system_config.server_ip}:{serverPort}</code>.
-                </span>
-              </div>
-            ) : (
-              <div style={{ overflowX: 'auto', width: '100%' }}>
-                <table className="table-dense" style={{ width: '100%' }}>
-                  <thead>
-                    <tr>
-                      <th>Thiết bị Client</th>
-                      <th>Nguồn IP:Port</th>
-                      <th>Thời gian</th>
-                      <th>Trạng thái</th>
-                      <th className="num-col">Quản trị</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {status.connected_clients.map((client) => {
-                      const upperName = (client.device_name || '').toUpperCase();
-                      const platformBadge =
-                        upperName.includes('CONSOLE') || upperName.includes('TCP_CLIENT') || client.client_id.startsWith('cli-')
-                          ? { text: 'Console (.PY)', cls: 'badge-info' }
-                          : upperName.includes('.EXE') || upperName.includes('PC APP') || client.client_id.startsWith('dsk-')
-                            ? { text: 'Desktop .EXE', cls: 'badge-info' }
-                            : upperName.includes('APK') ||
-                                upperName.includes('MOBILE') ||
-                                upperName.includes('ANDROID') ||
-                                upperName.includes('IPHONE') ||
-                                upperName.includes('IPAD') ||
-                                client.client_id.startsWith('mob-')
-                              ? { text: 'Android APK', cls: 'badge-urgent' }
-                              : { text: 'TCP Client', cls: 'badge-fresh' };
-                      const endpointDisplay =
-                        client.src_endpoint ||
-                        (client.port ? `${client.ip_address}:${client.port}` : client.ip_address);
-                      return (
-                      <tr key={client.client_id}>
-                        <td>
-                          <strong>{client.device_name}</strong>
-                          <div className="t-micro mono-num" style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
-                            <span className={`badge ${platformBadge.cls}`} style={{ fontSize: 10, padding: '1px 6px' }}>
-                              {platformBadge.text}
+                  <div className="server-trace-row-summary">
+                    <span className="pkt-device">[{pkt.device}]</span>{' '}
+                    <span className="pkt-summary">{pkt.payload_summary}</span>
+                  </div>
+
+                  {hasHexOrPayload ? (
+                    <details className="pkt-inspector-details" open={expandAllPackets}>
+                      <summary className="pkt-inspector-summary">
+                        Soi Header Hex 14B &amp; JSON Payload
+                      </summary>
+                      <div className="pkt-inspector-body server-trace-inspector-body">
+                        {pkt.header_hex ? (
+                          <div className="pkt-hex-row">
+                            <span className="pkt-inspector-label">
+                              14B Header Hex (!4sBBII · Magic FEFO · Ver 1 · Type {meta.pktBadge}
+                              {pkt.seq !== undefined ? ` · Seq #${pkt.seq}` : ''}
+                              {pkt.byte_length !== undefined ? ` · Total ${pkt.byte_length}B` : ''})
                             </span>
-                            <span>{client.client_id}</span>
+                            <code className="pkt-hex-code">{pkt.header_hex}</code>
                           </div>
-                        </td>
-                        <td className="mono-num">{endpointDisplay}</td>
-                        <td className="mono-num">
-                          <div style={{ fontSize: 12 }}>
-                            Vào: {client.connected_at ? client.connected_at.slice(11) : '--:--:--'}
+                        ) : null}
+                        {prettyPayload ? (
+                          <div className="pkt-json-row">
+                            <span className="pkt-inspector-label">JSON Payload (UTF-8)</span>
+                            <pre className="pkt-json-pre">{prettyPayload}</pre>
                           </div>
-                          <div className="t-micro">
-                            Cuối: {client.last_seen_at ? client.last_seen_at.slice(11) : '--:--:--'}
-                          </div>
-                        </td>
-                        <td>
-                          <span
-                            className={`badge ${client.status === 'Connected' ? 'badge-fresh' : 'badge-empty'}`}
-                          >
-                            {client.status === 'Connected' ? 'Đang kết nối' : 'Đã ngắt'}
-                          </span>
-                        </td>
-                        <td className="num-col">
-                          {client.status === 'Connected' ? (
-                            <button
-                              type="button"
-                              className="btn btn-danger btn-sm"
-                              onClick={() => onKickClient(client.client_id)}
-                              data-testid={`dsk-client-kick-${client.client_id}`}
-                            >
-                              <UserX size={12} />
-                              <span>Ngắt</span>
-                            </button>
-                          ) : (
-                            <span className="t-micro">Đã ngắt</span>
-                          )}
-                        </td>
-                      </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-
-          <section className="hairline-card panel-card server-monitor-panel" style={{ minWidth: 0, overflow: 'hidden' }}>
-            <div className="panel-header">
-              <div>
-                <div className="inline-icon-text">
-                  <Terminal size={15} className="text-accent" />
-                  <h2 className="t-card-title">Packet Trace Inspector — TCP :{serverPort} ({filteredPacketLogs.length})</h2>
-                </div>
-                <p className="t-meta">
-                  Bắt trọn Frame nhị phân 14-byte <code>FEFO</code> + JSON UTF-8 · Mở rộng từng gói để soi Header Hex &amp; Payload
-                </p>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm mono-num"
-                  onClick={handleCopyWireshark}
-                  data-testid="dsk-copy-wireshark-filter"
-                  title="Copy bộ lọc Wireshark vào Clipboard"
-                >
-                  {copiedWireshark ? <Check size={12} /> : <Copy size={12} />}
-                  <span>{copiedWireshark ? 'Đã copy' : `Wireshark: ${wiresharkFilter}`}</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={onClearPacketLogs}
-                  data-testid="dsk-server-clear-logs"
-                >
-                  <Trash2 size={12} />
-                  <span>Xóa log</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="trace-filter-bar" role="tablist" aria-label="Bộ lọc nhật ký gói tin">
-              <button
-                type="button"
-                className={`btn btn-sm ${traceFilter === 'all' ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={() => setTraceFilter('all')}
-              >
-                Tất cả ({status.packet_logs.length})
-              </button>
-              <button
-                type="button"
-                className={`btn btn-sm ${traceFilter === 'db' ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={() => setTraceFilter('db')}
-                data-testid="dsk-trace-filter-db"
-              >
-                GHI CSDL ({dbWriteCount})
-              </button>
-              <button
-                type="button"
-                className={`btn btn-sm ${traceFilter === 'network' ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={() => setTraceFilter('network')}
-              >
-                MẠNG / PUSH / LỖI ({networkPushErrCount})
-              </button>
-            </div>
-
-            <div className="packet-console" style={{ minHeight: 280, maxHeight: 380 }} data-testid="dsk-packet-log-list">
-              {filteredPacketLogs.length === 0 ? (
-                <div className="packet-empty mono-num">
-                  {traceFilter === 'db'
-                    ? '-- Chưa có thao tác ghi CSDL nào từ Client. Hãy thử thêm/xuất thực phẩm ở Desktop Client, APK hoặc Console! --'
-                    : '-- Chưa có gói tin TCP nào được ghi nhận --'}
-                </div>
-              ) : (
-                filteredPacketLogs.slice(0, 60).map((pkt) => {
-                  const meta = classifyPacket(pkt);
-                  const hasHexOrPayload = Boolean(pkt.header_hex || pkt.raw_payload_preview);
-                  return (
-                    <div
-                      key={pkt.id}
-                      className={`packet-line mono-num ${meta.rowClass}`}
-                    >
-                      <div className="packet-line-head">
-                        <span className="pkt-time">{pkt.timestamp.slice(11)}</span>
-                        <span className={`pkt-status ${meta.badgeClass}`}>
-                          {meta.pktBadge}
-                        </span>
-                        {meta.isDbWrite ? (
-                          <span className="pkt-status is-db">GHI CSDL</span>
                         ) : null}
-                        {pkt.seq !== undefined ? (
-                          <span className="pkt-meta-chip">#{pkt.seq}</span>
-                        ) : null}
-                        {pkt.byte_length !== undefined ? (
-                          <span className="pkt-meta-chip">{pkt.byte_length}B</span>
-                        ) : null}
-                        {pkt.src_endpoint && pkt.dst_endpoint ? (
-                          <span className="pkt-endpoint">
-                            {pkt.src_endpoint} → {pkt.dst_endpoint}
-                          </span>
-                        ) : null}
-                        <span className="pkt-action">{pkt.action}</span>
-                        <span className="pkt-latency">{pkt.latency_ms}ms</span>
-                        <span className="pkt-device">[{pkt.device}]</span>
-                        <span className="pkt-summary" style={{ wordBreak: 'break-word' }}>
-                          {pkt.payload_summary}
-                        </span>
                       </div>
-
-                      {hasHexOrPayload ? (
-                        <details className="pkt-inspector-details">
-                          <summary className="pkt-inspector-summary">
-                            Soi Header Hex 14B &amp; JSON Payload
-                          </summary>
-                          <div className="pkt-inspector-body">
-                            {pkt.header_hex ? (
-                              <div className="pkt-hex-row">
-                                <span className="pkt-inspector-label">14B Header Hex:</span>
-                                <code className="pkt-hex-code">{pkt.header_hex}</code>
-                              </div>
-                            ) : null}
-                            {pkt.raw_payload_preview ? (
-                              <div className="pkt-json-row">
-                                <span className="pkt-inspector-label">JSON Payload:</span>
-                                <pre className="pkt-json-pre">{pkt.raw_payload_preview}</pre>
-                              </div>
-                            ) : null}
-                          </div>
-                        </details>
-                      ) : null}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            <details style={{ marginTop: 12 }}>
-              <summary
-                className="t-micro"
-                style={{ cursor: 'pointer', userSelect: 'none', color: 'var(--text-secondary)', fontWeight: 600 }}
-              >
-                Công cụ Kiểm thử Mạng &amp; Tiêm lỗi
-              </summary>
-              <div className="monitor-sim-bar" style={{ marginTop: 8 }}>
-                <div className="sim-control-inline">
-                  <label htmlFor="fault-mode-select" className="t-micro">
-                    Tiêm lỗi:
-                  </label>
-                  <select
-                    id="fault-mode-select"
-                    value={status.runtime.force_next_error}
-                    onChange={(e) => onSetFaultMode(e.target.value as FaultInjectionMode)}
-                    data-testid="dsk-server-fault-select"
-                  >
-                    <option value="NONE">NONE (Bình thường)</option>
-                    <option value="TIMEOUT">TIMEOUT</option>
-                    <option value="NETWORK_DROP">NETWORK_DROP</option>
-                    <option value="DB_ERROR">DB_ERROR</option>
-                    <option value="CONFLICT_STALE_STOCK">CONFLICT_STALE_STOCK</option>
-                  </select>
+                    </details>
+                  ) : null}
                 </div>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${dbHealthy ? 'btn-secondary' : 'btn-primary'}`}
-                  onClick={onToggleDbHealthy}
-                  data-testid="dsk-server-toggle-db"
-                >
-                  <Database size={12} />
-                  <span>{dbHealthy ? 'Giả lập mất DB' : 'Khôi phục DB'}</span>
-                </button>
-              </div>
-            </details>
-          </section>
+              );
+            })
+          )}
         </div>
-      </div>
+
+        <details className="server-trace-footer-tools">
+          <summary
+            className="t-micro"
+            style={{ cursor: 'pointer', userSelect: 'none', color: 'var(--text-secondary)', fontWeight: 600 }}
+          >
+            Công cụ Kiểm thử Mạng &amp; Tiêm lỗi
+          </summary>
+          <div className="monitor-sim-bar" style={{ marginTop: 8 }}>
+            <div className="sim-control-inline">
+              <label htmlFor="fault-mode-select" className="t-micro">
+                Tiêm lỗi:
+              </label>
+              <select
+                id="fault-mode-select"
+                value={status.runtime.force_next_error}
+                onChange={(e) => onSetFaultMode(e.target.value as FaultInjectionMode)}
+                data-testid="dsk-server-fault-select"
+              >
+                <option value="NONE">NONE (Bình thường)</option>
+                <option value="TIMEOUT">TIMEOUT</option>
+                <option value="NETWORK_DROP">NETWORK_DROP</option>
+                <option value="DB_ERROR">DB_ERROR</option>
+                <option value="CONFLICT_STALE_STOCK">CONFLICT_STALE_STOCK</option>
+              </select>
+            </div>
+            <button
+              type="button"
+              className={`btn btn-sm ${dbHealthy ? 'btn-secondary' : 'btn-primary'}`}
+              onClick={onToggleDbHealthy}
+              data-testid="dsk-server-toggle-db"
+            >
+              <Database size={12} />
+              <span>{dbHealthy ? 'Giả lập mất DB' : 'Khôi phục DB'}</span>
+            </button>
+          </div>
+        </details>
+      </section>
     );
   }
 

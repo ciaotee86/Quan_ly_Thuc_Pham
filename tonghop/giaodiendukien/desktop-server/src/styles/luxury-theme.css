@@ -837,3 +837,140 @@ body {
   background: #EAF7F5;
   color: #083B35;
 }
+
+/* Dedicated Full-Screen Server Packet Trace Inspector */
+.server-trace-fullscreen-shell {
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #F5F1E8;
+}
+
+.server-trace-fullscreen-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 20px 14px;
+}
+
+.server-trace-fullscreen {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: #FFFEFB;
+  border: 1px solid rgba(201, 159, 73, 0.34);
+  border-radius: 16px;
+  padding: 16px 20px 14px;
+  box-shadow: 0 14px 36px -18px rgba(8, 36, 33, 0.25);
+}
+
+.server-trace-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.server-trace-title-block {
+  min-width: 0;
+}
+
+.server-trace-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: #092623;
+  letter-spacing: -0.01em;
+}
+
+.server-trace-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.server-trace-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.server-trace-search {
+  min-width: 260px;
+  flex: 1;
+  max-width: 420px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(9, 38, 35, 0.2);
+  background: #FCF9F2;
+  color: #092623;
+  font-size: 12.5px;
+}
+
+.server-trace-search:focus {
+  outline: none;
+  border-color: #0E695F;
+  box-shadow: 0 0 0 3px rgba(14, 105, 95, 0.14);
+}
+
+.server-trace-console {
+  flex: 1;
+  min-height: 0;
+  max-height: none !important;
+  padding: 12px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+  gap: 8px;
+}
+
+.server-trace-row {
+  padding: 10px 12px;
+  gap: 6px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.server-trace-row-head {
+  gap: 8px;
+  font-size: 13px;
+}
+
+.server-trace-row-summary {
+  font-size: 13px;
+  line-height: 1.45;
+  color: #E7F0EE;
+  word-break: break-word;
+}
+
+.server-trace-inspector-body {
+  margin-top: 6px;
+  padding: 10px 12px;
+  gap: 8px;
+}
+
+.server-trace-inspector-body .pkt-hex-code {
+  font-size: 12.5px;
+  letter-spacing: 0.04em;
+}
+
+.server-trace-inspector-body .pkt-json-pre {
+  font-size: 12px;
+  line-height: 1.45;
+  max-height: 260px;
+  overflow: auto;
+}
+
+.server-trace-footer-tools {
+  padding-top: 4px;
+  border-top: 1px solid rgba(9, 38, 35, 0.08);
+}

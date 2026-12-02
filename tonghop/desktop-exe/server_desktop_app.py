@@ -540,12 +540,13 @@ def main() -> None:
     )
 
     window = webview.create_window(
-        title=f"Maison FEFO — Quản trị TCP Socket Server (:{DEFAULT_TCP_PORT})",
+        title=f"Maison FEFO — Packet Trace Inspector (TCP :{DEFAULT_TCP_PORT})",
         html=inlined_html,
         js_api=api,
-        width=1340,
-        height=850,
-        min_size=(1024, 680),
+        width=1360,
+        height=860,
+        min_size=(960, 620),
+        maximized=True,
         background_color="#F5F1E8",
     )
     window_holder["win"] = window

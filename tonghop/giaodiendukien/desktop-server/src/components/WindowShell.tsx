@@ -203,6 +203,28 @@ export function WindowShell({
   const mainNav = navSource.filter((i) => i.group === 'main');
   const adminNav = navSource.filter((i) => i.group === 'admin');
 
+  if (isServerConsole) {
+    return (
+      <div className="server-trace-fullscreen-shell" data-testid="dsk-server-fullscreen-shell">
+        {!dbHealthy || dbErrorMessage ? (
+          <div className="global-db-error-banner" role="alert" data-testid="dsk-db-error-banner" style={{ margin: '10px 14px 0' }}>
+            <div className="inline-icon-text">
+              <AlertTriangle size={16} />
+              <div>
+                <strong>Lỗi kết nối CSDL SQLite (food_management):</strong>{' '}
+                {dbErrorMessage || 'Dịch vụ CSDL đang ngoại tuyến.'}
+              </div>
+            </div>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onRecoverDb}>
+              Kết nối lại CSDL
+            </button>
+          </div>
+        ) : null}
+        <main className="server-trace-fullscreen-main">{children}</main>
+      </div>
+    );
+  }
+
   return (
     <div className="desktop-window-frame">
       {/* 1. Title Bar (36px) */}
