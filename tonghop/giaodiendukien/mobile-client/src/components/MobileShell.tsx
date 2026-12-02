@@ -8,17 +8,13 @@ import {
   Plus,
   QrCode,
   RefreshCw,
-  ShieldAlert,
   SlidersHorizontal,
   WifiOff,
   X,
 } from 'lucide-react';
 import {
-  onAdminNoticeEvent,
-  onClientRestrictionEvent,
-  type AdminNotice,
+  isLivePythonServerOrigin,
   type ClientConnectionState,
-  type ClientRestrictionState,
 } from '@food-mgmt/shared-sim';
 import { formatIsoDateShort, type MobileScreenId } from '../domain/food-lot-presentation';
 import { BrandLogo } from './BrandLogo';
@@ -86,31 +82,8 @@ export function MobileShell({
 }: MobileShellProps) {
   const [internalFabMenuOpen, setInternalFabMenuOpen] = useState(false);
   const [shareQrOpen, setShareQrOpen] = useState(false);
-  const [adminNotice, setAdminNotice] = useState<AdminNotice | null>(null);
-  const [restrictionState, setRestrictionState] = useState<ClientRestrictionState>({
-    restricted: false,
-    reason: '',
-  });
   const fabContainerRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    const offNotice = onAdminNoticeEvent((notice) => {
-      setAdminNotice(notice);
-    });
-    const offRestrict = onClientRestrictionEvent((state) => {
-      setRestrictionState(state);
-    });
-    return () => {
-      offNotice();
-      offRestrict();
-    };
-  }, []);
-  const isLivePythonMode =
-    typeof window !== 'undefined' &&
-    (window.location?.protocol === 'http:' || window.location?.protocol === 'https:') &&
-    window.location?.port !== '5173' &&
-    window.location?.port !== '5174' &&
-    !(typeof navigator !== 'undefined' && /jsdom|happy-dom/i.test(navigator.userAgent || ''));
+  const isLivePythonMode = isLivePythonServerOrigin();
 
   const fabMenuOpen =
     controlledFabMenuOpen !== undefined ? controlledFabMenuOpen : internalFabMenuOpen;
@@ -158,15 +131,10 @@ export function MobileShell({
   const showFab = hasEnteredShell && (currentScreen === 'MOB-01' || currentScreen === 'MOB-02');
   const showOfflineBanner = hasEnteredShell && currentScreen !== 'MOB-00' && !isConnected;
 
-  const isCloudHttps =
-    typeof window !== 'undefined' && window.location?.protocol === 'https:';
-
   const connLabel = isConnecting
     ? 'Đang kết nối'
     : isConnected
-      ? isCloudHttps
-        ? 'Cloud OK'
-        : 'LAN OK'
+      ? 'TCP :9000 OK'
       : 'Ngoại tuyến';
 
   const connClass = isConnecting
@@ -201,11 +169,7 @@ export function MobileShell({
               <h1 className="mob-topbar-title">{SCREEN_TITLES[currentScreen]}</h1>
               <div className="mob-topbar-subrow">
                 <span className="mob-proto-tag">
-                  {isLivePythonMode
-                    ? isCloudHttps
-                      ? 'Maison FEFO · Cloud'
-                      : 'Maison FEFO · LAN'
-                    : 'Maison FEFO'}
+                  {isLivePythonMode ? 'Maison FEFO · TCP LAN' : 'Maison FEFO'}
                 </span>
                 <span className="mob-date-pill mono-num" data-testid="mob-active-date">
                   {formatIsoDateShort(effectiveDate)}
@@ -293,64 +257,6 @@ export function MobileShell({
               >
                 Cấu hình
               </button>
-            </div>
-          </div>
-        )}
-
-        {/* Live Admin Warning / Broadcast Banner */}
-        {adminNotice && (
-          <div
-            className={`mob-banner-alert ${
-              adminNotice.severity === 'urgent'
-                ? 'mob-banner-alert-danger'
-                : adminNotice.severity === 'info'
-                  ? 'mob-banner-alert-info'
-                  : 'mob-banner-alert-warning'
-            }`}
-            role="alert"
-            style={{ margin: '8px 12px 0', borderRadius: 14, width: 'auto' }}
-            data-testid="mob-admin-notice-banner"
-          >
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 9, flex: 1, minWidth: 0 }}>
-              <ShieldAlert size={18} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontWeight: 700, fontSize: 13 }}>
-                  {adminNotice.title}
-                </div>
-                <div style={{ fontSize: 12.5, marginTop: 2, lineHeight: 1.4 }}>
-                  {adminNotice.message}
-                </div>
-                <div className="t-micro" style={{ color: 'inherit', opacity: 0.8, marginTop: 3 }}>
-                  {adminNotice.sender} · {adminNotice.timestamp}
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              className="mob-icon-btn"
-              aria-label="Đóng thông báo từ Admin"
-              onClick={() => setAdminNotice(null)}
-              style={{ color: 'inherit', minWidth: 32, minHeight: 32 }}
-            >
-              <X size={16} aria-hidden="true" />
-            </button>
-          </div>
-        )}
-
-        {/* Live Admin Read-Only Restriction Banner */}
-        {restrictionState.restricted && (
-          <div
-            className="mob-banner-alert mob-banner-alert-danger"
-            role="status"
-            style={{ margin: '8px 12px 0', borderRadius: 14, width: 'auto' }}
-            data-testid="mob-admin-restricted-banner"
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <ShieldAlert size={16} style={{ flexShrink: 0 }} aria-hidden="true" />
-              <div style={{ fontSize: 12.5 }}>
-                <strong>Chế độ Chỉ xem (Admin hạn chế):</strong>{' '}
-                {restrictionState.reason || 'Tạm khóa thao tác chỉnh sửa kho.'}
-              </div>
             </div>
           </div>
         )}

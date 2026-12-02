@@ -784,7 +784,7 @@ describe('Simulated Client–Server Protocol, Fault Injection & Offline Cache', 
     const { server, client } = createIsolatedPair();
 
     // Wrong PIN
-    const badPin = await client.connect({ ip: '192.168.1.10', port: 8080, pairing_pin: '0000' });
+    const badPin = await client.connect({ ip: '192.168.1.10', port: 9000, pairing_pin: '0000' });
     expect(badPin.ok).toBe(false);
     if (!badPin.ok) {
       expect(badPin.error.code).toBe('INVALID_PAIRING_PIN');
@@ -798,13 +798,13 @@ describe('Simulated Client–Server Protocol, Fault Injection & Offline Cache', 
 
     // Server stopped
     server.setServerRunning(false);
-    const stopped = await client.connect({ ip: '192.168.1.10', port: 8080, pairing_pin: '4829' });
+    const stopped = await client.connect({ ip: '192.168.1.10', port: 9000, pairing_pin: '4829' });
     expect(stopped.ok).toBe(false);
     if (!stopped.ok) expect(stopped.error.code).toBe('SERVER_STOPPED');
 
     // Valid reconnect registers session
     server.setServerRunning(true);
-    const ok = await client.connect({ ip: '192.168.1.10', port: 8080, pairing_pin: '4829' });
+    const ok = await client.connect({ ip: '192.168.1.10', port: 9000, pairing_pin: '4829' });
     expect(ok.ok).toBe(true);
     if (ok.ok) {
       expect(ok.data.effective_date).toBe('2026-11-11');
@@ -820,7 +820,7 @@ describe('Simulated Client–Server Protocol, Fault Injection & Offline Cache', 
 
   it('handles TIMEOUT, NETWORK_DROP, DB_ERROR, CONFLICT_STALE_STOCK, and AI_UNREADABLE without corrupting DB', async () => {
     const { server, client } = createIsolatedPair();
-    await client.connect({ ip: '192.168.1.10', port: 8080, pairing_pin: '4829' });
+    await client.connect({ ip: '192.168.1.10', port: 9000, pairing_pin: '4829' });
 
     const beforeQty = (): number =>
       server.getDatabaseSnapshot().food_items.find((i) => i.item_id === 4)!.current_quantity;
@@ -886,7 +886,7 @@ describe('Simulated Client–Server Protocol, Fault Injection & Offline Cache', 
 
   it('preserves synced OFFLINE_CACHED read snapshots while blocking mutating actions offline', async () => {
     const { server, client } = createIsolatedPair();
-    await client.connect({ ip: '192.168.1.10', port: 8080, pairing_pin: '4829' });
+    await client.connect({ ip: '192.168.1.10', port: 9000, pairing_pin: '4829' });
 
     const fefoSync = await client.request('GET_FEFO_LIST', {});
     const invSync = await client.request('SEARCH_FOOD_ITEMS', {});
@@ -924,7 +924,7 @@ describe('Simulated Client–Server Protocol, Fault Injection & Offline Cache', 
 
   it('keeps CONFLICT_STALE_STOCK armed across read RPCs until USE_FOOD arrives and keeps COOK_RECIPE atomic on fault', async () => {
     const { server, client } = createIsolatedPair();
-    await client.connect({ ip: '192.168.1.10', port: 8080, pairing_pin: '4829' });
+    await client.connect({ ip: '192.168.1.10', port: 9000, pairing_pin: '4829' });
 
     // 1. Server-armed CONFLICT_STALE_STOCK stays armed across read RPCs
     server.setForceNextError('CONFLICT_STALE_STOCK');
@@ -1005,7 +1005,7 @@ describe('Simulated Client–Server Protocol, Fault Injection & Offline Cache', 
 
     const { server, client } = createIsolatedPair();
     try {
-      await client.connect({ ip: '192.168.1.10', port: 8080, pairing_pin: '4829' });
+      await client.connect({ ip: '192.168.1.10', port: 9000, pairing_pin: '4829' });
 
       const auditRes = await client.request('GET_AUDIT_LOGS', {});
       expect(auditRes.ok).toBe(true);
@@ -1043,7 +1043,7 @@ describe('Simulated Client–Server Protocol, Fault Injection & Offline Cache', 
   it('preserves full inventory_items and fefo_items offline cache when filtered SEARCH_FOOD_ITEMS or GET_FEFO_LIST queries run', async () => {
     const { server, client } = createIsolatedPair();
     try {
-      await client.connect({ ip: '192.168.1.10', port: 8080, pairing_pin: '4829' });
+      await client.connect({ ip: '192.168.1.10', port: 9000, pairing_pin: '4829' });
 
       const fullFefo = await client.request('GET_FEFO_LIST', {});
       const fullSearch = await client.request('SEARCH_FOOD_ITEMS', {});

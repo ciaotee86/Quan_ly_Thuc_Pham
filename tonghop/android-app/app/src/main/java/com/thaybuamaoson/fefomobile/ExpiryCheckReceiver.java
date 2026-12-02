@@ -9,27 +9,111 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.text.TextUtils;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.net.HttpURLConnection;
-import java.net.URL;
+import java.io.BufferedInputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.Executors;
 
 public class ExpiryCheckReceiver extends BroadcastReceiver {
 
     public static final String CHANNEL_ID = "fefo_expiry_alerts";
-    public static final int NOTIFICATION_ID = 8080;
+    public static final int NOTIFICATION_ID = 9000;
+
+    static final byte[] FEFO_MAGIC = new byte[]{'F', 'E', 'F', 'O'};
+    static final int PROTOCOL_VERSION = 1;
+    static final int HEADER_SIZE = 14;
+    static final int MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+    static final int TYPE_REQ = 1;
+    static final int TYPE_RES = 2;
+    static final int TYPE_PUSH = 3;
+    static final int TYPE_PING = 4;
+    static final int TYPE_PONG = 5;
+
+    static final class FefoFrame {
+        final int type;
+        final int seq;
+        final JSONObject payload;
+
+        FefoFrame(int type, int seq, JSONObject payload) {
+            this.type = type;
+            this.seq = seq;
+            this.payload = payload;
+        }
+    }
+
+    static byte[] encodeFefoFrame(int pktType, int seq, JSONObject payload) throws IOException {
+        byte[] bodyBytes = payload == null
+                ? new byte[0]
+                : payload.toString().getBytes(StandardCharsets.UTF_8);
+        if (bodyBytes.length > MAX_BODY_BYTES) {
+            throw new IOException("FEFO frame body exceeds MAX_BODY_BYTES (" + bodyBytes.length + ")");
+        }
+        ByteBuffer buf = ByteBuffer.allocate(HEADER_SIZE + bodyBytes.length).order(ByteOrder.BIG_ENDIAN);
+        buf.put(FEFO_MAGIC);
+        buf.put((byte) PROTOCOL_VERSION);
+        buf.put((byte) (pktType & 0xFF));
+        buf.putInt(seq);
+        buf.putInt(bodyBytes.length);
+        if (bodyBytes.length > 0) {
+            buf.put(bodyBytes);
+        }
+        return buf.array();
+    }
+
+    static FefoFrame readFefoFrame(DataInputStream in) throws IOException {
+        byte[] header = new byte[HEADER_SIZE];
+        in.readFully(header);
+        ByteBuffer hb = ByteBuffer.wrap(header).order(ByteOrder.BIG_ENDIAN);
+        byte[] magic = new byte[4];
+        hb.get(magic);
+        if (!Arrays.equals(magic, FEFO_MAGIC)) {
+            throw new IOException("Invalid FEFO magic header");
+        }
+        int version = hb.get() & 0xFF;
+        if (version != PROTOCOL_VERSION) {
+            throw new IOException("Unsupported FEFO protocol version: " + version);
+        }
+        int pktType = hb.get() & 0xFF;
+        int seq = hb.getInt();
+        long length = hb.getInt() & 0xFFFFFFFFL;
+        if (length > MAX_BODY_BYTES) {
+            throw new IOException("FEFO frame length exceeds MAX_BODY_BYTES: " + length);
+        }
+        JSONObject payload;
+        if (length == 0) {
+            payload = new JSONObject();
+        } else {
+            byte[] body = new byte[(int) length];
+            in.readFully(body);
+            String jsonText = new String(body, StandardCharsets.UTF_8);
+            try {
+                payload = new JSONObject(jsonText);
+            } catch (JSONException e) {
+                throw new IOException("Invalid UTF-8 JSON frame body: " + e.getMessage(), e);
+            }
+        }
+        return new FefoFrame(pktType, seq, payload);
+    }
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -62,33 +146,62 @@ public class ExpiryCheckReceiver extends BroadcastReceiver {
         ensureNotificationChannel(context);
 
         SharedPreferences prefs = context.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE);
-        String host = prefs.getString(MainActivity.KEY_HOST, MainActivity.DEFAULT_CLOUD_HOST);
-        int port = prefs.getInt(MainActivity.KEY_PORT, MainActivity.DEFAULT_CLOUD_PORT);
-        String scheme = prefs.getString(MainActivity.KEY_SCHEME, MainActivity.DEFAULT_CLOUD_SCHEME);
+        String host = MainActivity.sanitizeLanHost(prefs.getString(MainActivity.KEY_HOST, ""));
+        int port = MainActivity.sanitizeTcpPort(prefs.getInt(MainActivity.KEY_PORT, MainActivity.DEFAULT_TCP_PORT));
 
-        String baseUrl = MainActivity.buildBaseUrl(host, port, scheme);
-        HttpURLConnection conn = null;
-        try {
-            URL url = new URL(baseUrl + "/api/alerts");
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(10000);
-            conn.setRequestProperty("Accept", "application/json");
-            if (conn.getResponseCode() != 200) {
-                return "Không kiểm tra được cảnh báo (HTTP " + conn.getResponseCode() + ")";
+        if (TextUtils.isEmpty(host)) {
+            MainActivity.DiscoveredServer discovered = MainActivity.discoverFirstLanServer(context, 1200);
+            if (discovered != null) {
+                host = discovered.ip;
+                port = discovered.tcpPort;
             }
+        }
+        if (TextUtils.isEmpty(host)) {
+            return "Chưa có IP Máy chủ TCP LAN (cổng " + MainActivity.DEFAULT_TCP_PORT + ").";
+        }
 
-            StringBuilder sb = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    sb.append(line);
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(host, port), 5000);
+            socket.setSoTimeout(8000);
+            socket.setTcpNoDelay(true);
+
+            JSONObject reqEnvelope = new JSONObject();
+            reqEnvelope.put("action", "GET_ALERTS");
+            reqEnvelope.put("payload", new JSONObject());
+
+            int seq = 1;
+            OutputStream out = socket.getOutputStream();
+            out.write(encodeFefoFrame(TYPE_REQ, seq, reqEnvelope));
+            out.flush();
+
+            DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+            JSONObject json = null;
+            while (true) {
+                FefoFrame frame = readFefoFrame(in);
+                if (frame.type == TYPE_PUSH) {
+                    continue;
                 }
+                if (frame.type == TYPE_PING) {
+                    JSONObject pongPayload = new JSONObject();
+                    pongPayload.put("ts", System.currentTimeMillis() / 1000.0);
+                    out.write(encodeFefoFrame(TYPE_PONG, frame.seq, pongPayload));
+                    out.flush();
+                    continue;
+                }
+                if (frame.type == TYPE_RES && frame.seq == seq) {
+                    json = frame.payload;
+                    break;
+                }
+                return "Nhận frame FEFO không hợp lệ từ Server (type=" + frame.type + ").";
             }
 
-            JSONObject json = new JSONObject(sb.toString());
+            boolean ok = json.optBoolean("ok", true);
+            int statusCode = json.optInt("status_code", ok ? 200 : 500);
+            if (!ok || statusCode >= 400) {
+                String err = json.optString("error", "TCP " + statusCode);
+                return "Không kiểm tra được cảnh báo (" + err + ")";
+            }
+
             JSONArray expired = json.optJSONArray("expired_items");
             JSONArray expiring = json.optJSONArray("expiring_soon_items");
             JSONArray lowStock = json.optJSONArray("low_stock_items");
@@ -140,9 +253,7 @@ public class ExpiryCheckReceiver extends BroadcastReceiver {
             postNotification(context, title, body.toString());
             return title;
         } catch (Exception e) {
-            return "Chưa lấy được cảnh báo: " + e.getMessage();
-        } finally {
-            if (conn != null) conn.disconnect();
+            return "Chưa lấy được cảnh báo TCP: " + e.getMessage();
         }
     }
 

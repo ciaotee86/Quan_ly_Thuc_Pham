@@ -1,13 +1,8 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { AlertTriangle, KeyRound, Shield, X } from 'lucide-react';
-import {
-  verifyAdminPin,
-  type AuditLogFilter,
-  type FoodSearchFilter,
-} from '@food-mgmt/shared-sim';
+import { useEffect, useMemo } from 'react';
+import { AlertTriangle, X } from 'lucide-react';
+import type { AuditLogFilter, FoodSearchFilter } from '@food-mgmt/shared-sim';
 import { detectAppRoleMode } from './domain/app-role-mode';
 import { useDesktopServer } from './state/useDesktopServer';
-import { BrandLogo } from './components/BrandLogo';
 import { WindowShell } from './components/WindowShell';
 import { FoodDetailDrawer } from './components/FoodDetailDrawer';
 import { FoodFormModal } from './components/FoodFormModal';
@@ -24,7 +19,6 @@ import { AlertsCenterScreen } from './screens/AlertsCenterScreen';
 import { AuditLogScreen } from './screens/AuditLogScreen';
 import { CatalogsScreen } from './screens/CatalogsScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
-import { AdminClientsScreen } from './screens/AdminClientsScreen';
 
 const EMPTY_INVENTORY_FILTER: FoodSearchFilter = {
   keyword: '',
@@ -49,56 +43,12 @@ export function App() {
   const roleMode = useMemo(() => detectAppRoleMode(), []);
   const ctrl = useDesktopServer();
   const allLots = ctrl.allLots;
-  const [adminAuthed, setAdminAuthed] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true;
-    try {
-      return window.sessionStorage.getItem('fefo_admin_authed_v1') === '1';
-    } catch {
-      return false;
-    }
-  });
-  const [adminPinInput, setAdminPinInput] = useState('4829');
-  const [adminLoginErr, setAdminLoginErr] = useState<string | null>(null);
-  const [adminVerifying, setAdminVerifying] = useState(false);
-
-  const handleAdminLogin = async (e: FormEvent) => {
-    e.preventDefault();
-    setAdminVerifying(true);
-    setAdminLoginErr(null);
-    try {
-      const res = await verifyAdminPin(adminPinInput.trim());
-      if (res.ok) {
-        try {
-          window.sessionStorage.setItem('fefo_admin_authed_v1', '1');
-        } catch {
-          // ignore
-        }
-        setAdminAuthed(true);
-        ctrl.navigateTo('DSK-08');
-      } else {
-        setAdminLoginErr(res.error || 'Mã PIN quản trị không hợp lệ.');
-      }
-    } finally {
-      setAdminVerifying(false);
-    }
-  };
-
-  const handleAdminLogout = () => {
-    try {
-      window.sessionStorage.removeItem('fefo_admin_authed_v1');
-    } catch {
-      // ignore
-    }
-    setAdminAuthed(false);
-  };
 
   useEffect(() => {
     if (roleMode === 'web-client') {
-      document.title = 'Maison FEFO — Kho Bếp Gia Đình (Client)';
-    } else if (roleMode === 'admin-console') {
-      document.title = 'Maison FEFO — Cổng Quản trị Admin';
+      document.title = 'Kho Bếp Gia Đình — Desktop Client (TCP :9000)';
     } else if (roleMode === 'server-console') {
-      document.title = 'Maison FEFO — Quản trị Máy chủ Server';
+      document.title = 'Quản lý Thực phẩm Gia đình — Server Console (TCP :9000)';
     }
   }, [roleMode]);
 
@@ -224,75 +174,6 @@ export function App() {
     />
   );
 
-  if (roleMode === 'admin-console' && !adminAuthed) {
-    return (
-      <div className="admin-login-stage">
-        <div className="admin-login-card">
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, textAlign: 'center' }}>
-            <BrandLogo size={58} />
-            <div className="lux-hero-eyebrow" style={{ color: '#9A7225', marginBottom: 0 }}>
-              <Shield size={12} />
-              <span>Maison FEFO · Cổng Quản trị viên</span>
-            </div>
-            <h1 className="t-view-title" style={{ margin: 0, fontSize: 22 }}>
-              Đăng nhập Quản trị Admin
-            </h1>
-            <p className="t-meta" style={{ margin: 0, maxWidth: 340 }}>
-              Bao gồm đầy đủ chức năng quản lý kho bếp của User cộng thêm quyền quản lý thiết bị Client, gửi cảnh báo (Warning) và hạn chế quyền ghi.
-            </p>
-          </div>
-
-          <form onSubmit={handleAdminLogin} style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 18 }}>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5, fontWeight: 600 }}>
-              <span>Mã PIN Quản trị (khớp Pairing PIN trên Server)</span>
-              <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                <KeyRound size={15} style={{ position: 'absolute', left: 11, color: 'var(--text-subtle)' }} />
-                <input
-                  type="password"
-                  value={adminPinInput}
-                  onChange={(e) => setAdminPinInput(e.target.value)}
-                  placeholder="Nhập mã PIN (mặc định: 4829)"
-                  style={{ width: '100%', height: 40, paddingLeft: 34, paddingRight: 12, borderRadius: 10, border: '1px solid var(--border-strong)', fontSize: 14 }}
-                  data-testid="admin-login-pin"
-                  autoFocus
-                />
-              </div>
-              <span className="t-micro" style={{ fontWeight: 400 }}>
-                Mã PIN mặc định: <strong className="mono-num">4829</strong> (có thể thay đổi trong mục Cài đặt).
-              </span>
-            </label>
-
-            {adminLoginErr ? (
-              <div className="inline-alert inline-alert-danger" role="alert">
-                <AlertTriangle size={14} />
-                <span>{adminLoginErr}</span>
-              </div>
-            ) : null}
-
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={adminVerifying || !adminPinInput.trim()}
-              style={{ height: 40, fontSize: 13.5 }}
-              data-testid="admin-login-submit"
-            >
-              <Shield size={15} />
-              <span>{adminVerifying ? 'Đang xác thực...' : 'Vào Cổng Quản trị Admin'}</span>
-            </button>
-
-            <a
-              href="/"
-              className="btn btn-secondary"
-              style={{ height: 36, textDecoration: 'none', justifyContent: 'center' }}
-            >
-              Quay lại giao diện User Client
-            </a>
-          </form>
-        </div>
-      </div>
-    );
-  }
-
   if (isMinimizedOrExited) {
     return (
       <>
@@ -330,7 +211,6 @@ export function App() {
         onReconnectClient={() => {
           void ctrl.reconnectClient();
         }}
-        onAdminLogout={roleMode === 'admin-console' ? handleAdminLogout : undefined}
         drawer={
           <FoodDetailDrawer
             open={ctrl.drawerItemId !== null}
@@ -570,21 +450,6 @@ export function App() {
             onSetFaultMode={ctrl.setFaultMode}
             onCreateSnapshot={ctrl.createDatabaseSnapshot}
             onResetDemoData={ctrl.resetDemoDatabase}
-            onNotify={(kind, title, detail) => ctrl.pushToast(kind, title, detail)}
-          />
-        ) : null}
-
-        {ctrl.activeScreen === 'DSK-08' ? (
-          <AdminClientsScreen
-            status={ctrl.status}
-            alerts={ctrl.alerts}
-            onNavigate={(screen) => ctrl.navigateTo(screen)}
-            onKickClient={(clientId) => {
-              const target = ctrl.status.connected_clients.find((c) => c.client_id === clientId);
-              const deviceLabel = target?.device_name || clientId;
-              ctrl.node.disconnectClient(clientId);
-              ctrl.pushToast('warning', `Admin đã ngắt kết nối: ${deviceLabel}`);
-            }}
             onNotify={(kind, title, detail) => ctrl.pushToast(kind, title, detail)}
           />
         ) : null}

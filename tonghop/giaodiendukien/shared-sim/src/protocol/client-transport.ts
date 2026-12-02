@@ -122,16 +122,16 @@ export class SimulatedClientTransport {
   private connectionState: ClientConnectionState = 'DISCONNECTED';
   private activeEndpoint: SavedServerEndpoint = {
     ip: '192.168.1.10',
-    port: 8080,
+    port: 9000,
     pairing_pin: '4829',
-    label: 'Máy chủ Gia đình (LAN)',
+    label: 'Máy chủ Gia đình (TCP :9000)',
   };
   private recentEndpoints: SavedServerEndpoint[] = [
     {
       ip: '192.168.1.10',
-      port: 8080,
+      port: 9000,
       pairing_pin: '4829',
-      label: 'Máy chủ Gia đình (LAN)',
+      label: 'Máy chủ Gia đình (TCP :9000)',
     },
   ];
 
@@ -187,17 +187,15 @@ export class SimulatedClientTransport {
 
     const isLivePython = isLivePythonServerOrigin();
     if (isLivePython) {
-      const hostIp = window.location.hostname || '127.0.0.1';
-      const isHttps = window.location.protocol === 'https:';
-      const livePort = Number(window.location.port) || (isHttps ? 443 : 80);
+      const winHost = typeof window !== 'undefined' ? window.location?.hostname : '';
+      const hostIp = winHost && winHost !== '' ? winHost : '127.0.0.1';
+      const livePort = 9000;
       this.simulatedLatencyMs = 0;
       this.activeEndpoint = {
         ...this.activeEndpoint,
         ip: hostIp,
         port: livePort,
-        label: isHttps
-          ? 'Cloud Gia đình (Render + Turso)'
-          : `Python TCP Server (SQLite · Port ${livePort})`,
+        label: `Python TCP Server (SQLite · :${livePort})`,
       };
     }
 

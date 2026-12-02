@@ -194,7 +194,7 @@ export function SystemTrayPopover({
           <p className="t-body">
             {serverFullyExited
               ? 'Dịch vụ Server Listener đã tắt theo yêu cầu. Các thiết bị Mobile Client không thể kết nối cho đến khi khởi chạy lại ứng dụng.'
-              : 'Mọi yêu cầu từ Mobile Client (Thêm mới, Xuất dùng nguyên tử, FEFO, Quét cảnh báo D4) vẫn được tiếp nhận qua TCP Socket và ghi trực tiếp vào CSDL SQLite 3NF (WAL) mà không cần mở cửa sổ giao diện quản trị.'}
+              : 'Mọi yêu cầu từ Client LAN (Thêm mới, Xuất dùng nguyên tử, FEFO, Quét cảnh báo D4) vẫn được tiếp nhận qua Pure TCP Socket (:9000) và ghi trực tiếp vào CSDL SQLite 3NF (WAL + RLock) mà không cần mở cửa sổ giao diện quản trị.'}
           </p>
 
           <div className="tray-live-console-mini">

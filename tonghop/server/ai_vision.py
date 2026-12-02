@@ -128,7 +128,7 @@ def analyze_food_image(
             "raw_ocr_lines": [],
             "error_message": (
                 "Server chưa cấu hình GEMINI_API_KEY. Hãy thêm biến môi trường GEMINI_API_KEY "
-                "(lấy miễn phí tại aistudio.google.com/apikey) vào Render hoặc máy chủ cục bộ."
+                "(lấy miễn phí tại aistudio.google.com/apikey) vào máy chủ TCP cục bộ."
             ),
         }
 

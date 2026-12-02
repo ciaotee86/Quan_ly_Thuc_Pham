@@ -3,11 +3,14 @@ Verification suite for the 4 architectural invariants and Model/Controller/Schem
 
 Tests:
 1. Invariant 1 & 2: Clients communicate strictly via Server Request/Response (no direct DB helpers),
-   `server/database.py` contains no HTTP/socket server routing, and `run_server.bat` launches `server/tcp_server.py`.
-2. Invariant 3: Model layer owns all SQL & data processing; `tcp_server.py` and `core_services.py`
-   contain zero direct `sqlite3` / `server.database` imports and zero raw SQL; functional tests for
-   `SystemConfigModel`, `CatalogModel`, `FoodInventoryModel`, `RecipeModel`, and `tcp_server._dispatch`
-   using an isolated temporary SQLite database.
+   `server/database.py` contains no HTTP/socket server routing, `run_server.bat` launches
+   `server/tcp_socket_server.py`, and zero `render.yaml` / `onrender.com` / `turso` / HTTP `:8080`
+   server artifacts remain.
+2. Invariant 3: Model layer owns all SQL & data processing; `tcp_socket_server.py`,
+   `packet_protocol.py`, and `core_services.py` contain zero direct `sqlite3` / `server.database`
+   imports and zero raw SQL; functional tests for `SystemConfigModel`, `CatalogModel`,
+   `FoodInventoryModel`, `RecipeModel`, and `tcp_socket_server._dispatch` using an isolated
+   temporary SQLite database.
 3. Invariant 4: Unstructured tables (`recipes`, `system_settings`) have zero SQLite foreign keys,
    SQL views (`view_alerts`, `view_fefo_recommendations`) do not reference them, and frontend
    `SEED_RECIPES` entries carry no non-null `food_id` FK links.
@@ -40,7 +43,10 @@ REPO_SEED_DB_PATH = DATABASE_DIR / "food_management.db"
 SERVER_DIR = PROJECT_ROOT / "server"
 DATABASE_PY_PATH = SERVER_DIR / "database.py"
 CORE_SERVICES_PY_PATH = SERVER_DIR / "core_services.py"
+TCP_SOCKET_SERVER_PY_PATH = SERVER_DIR / "tcp_socket_server.py"
+PACKET_PROTOCOL_PY_PATH = SERVER_DIR / "packet_protocol.py"
 TCP_SERVER_PY_PATH = SERVER_DIR / "tcp_server.py"
+DESKTOP_EXE_DIR = PROJECT_ROOT / "desktop-exe"
 RUN_SERVER_BAT_PATH = PROJECT_ROOT / "run_server.bat"
 
 UI_ROOT = PROJECT_ROOT / "giaodiendukien"
@@ -165,35 +171,83 @@ class TestArchitecturalInvariantsStatic(unittest.TestCase):
         bat_content = RUN_SERVER_BAT_PATH.read_text(encoding="utf-8")
         self.assertRegex(
             bat_content,
-            r"(?im)^\s*python\s+server[\\/]+tcp_server\.py\b",
+            r"(?im)^\s*python\s+server[\\/]+tcp_socket_server\.py\b",
         )
+
+    def test_zero_render_cloud_zero_turso_and_zero_http_8080_server(self) -> None:
+        self.assertFalse((PROJECT_ROOT / "render.yaml").exists(), "render.yaml must not exist in tonghop/")
+        self.assertFalse(
+            (PROJECT_ROOT.parent / "render.yaml").exists(),
+            "render.yaml must not exist in Quan_ly_Thuc_Pham/",
+        )
+
+        pure_python_modules = (
+            DATABASE_PY_PATH,
+            CORE_SERVICES_PY_PATH,
+            TCP_SOCKET_SERVER_PY_PATH,
+            PACKET_PROTOCOL_PY_PATH,
+            TCP_SERVER_PY_PATH,
+        )
+        for py_path in pure_python_modules:
+            src = py_path.read_text(encoding="utf-8")
+            lower = src.lower()
+            self.assertNotIn("onrender.com", lower, f"Found onrender.com in {py_path}")
+            self.assertNotIn("turso", lower, f"Found turso in {py_path}")
+            self.assertNotIn("8080", src, f"Found :8080 reference in {py_path}")
+            self.assertNotIn("http.server", lower, f"Found http.server in {py_path}")
+            self.assertNotIn("basehttprequesthandler", lower, f"Found BaseHTTPRequestHandler in {py_path}")
+            self.assertNotIn("http/1.1", lower, f"Found HTTP/1.1 framing in {py_path}")
+
+        desktop_files = sorted(DESKTOP_EXE_DIR.glob("*.py"))
+        self.assertGreaterEqual(len(desktop_files), 2, "Expected desktop-exe/*.py modules")
+        for desktop_path in desktop_files:
+            src = desktop_path.read_text(encoding="utf-8")
+            lower = src.lower()
+            self.assertNotIn("turso", lower, f"Found turso in {desktop_path}")
+            self.assertNotIn("http.server", lower, f"Found http.server in {desktop_path}")
+            self.assertNotIn("basehttprequesthandler", lower, f"Found BaseHTTPRequestHandler in {desktop_path}")
+            self.assertNotIn("http/1.1", lower, f"Found HTTP/1.1 in {desktop_path}")
+            self.assertIsNone(
+                re.search(r"https?://[^\s\"']*onrender\.com", lower),
+                f"Found onrender.com URL in {desktop_path}",
+            )
+            self.assertIsNone(
+                re.search(r"(?:https?://[^\s\"']*:8080|port\s*=\s*8080|:8080)", lower),
+                f"Found HTTP :8080 server/target in {desktop_path}",
+            )
+            self.assertIn("http_server=False", src, f"pywebview must disable http_server in {desktop_path}")
 
     def test_invariant_3_tcp_server_and_core_services_isolation(self) -> None:
         raw_sql_pattern = re.compile(
             r"(?is)\b(?:SELECT\s+.+?\s+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|CREATE\s+(?:TABLE|VIEW|INDEX)|PRAGMA\s+\w+)\b"
         )
 
-        # tcp_server.py must not import sqlite3 or server.database and must have zero raw SQL.
-        tcp_source = TCP_SERVER_PY_PATH.read_text(encoding="utf-8")
-        tcp_tree = ast.parse(tcp_source, filename=str(TCP_SERVER_PY_PATH))
-        tcp_imports = _collect_imported_modules(tcp_tree)
+        # tcp_socket_server.py, packet_protocol.py, tcp_server.py must not import sqlite3 or server.database.
+        for net_path in (TCP_SOCKET_SERVER_PY_PATH, PACKET_PROTOCOL_PY_PATH, TCP_SERVER_PY_PATH):
+            net_source = net_path.read_text(encoding="utf-8")
+            net_tree = ast.parse(net_source, filename=str(net_path))
+            net_imports = _collect_imported_modules(net_tree)
 
-        self.assertNotIn("sqlite3", tcp_imports)
-        self.assertNotIn("server.database", tcp_imports)
-        self.assertNotIn("database", tcp_imports)
-        self.assertFalse(any(m.startswith("server.database.") for m in tcp_imports))
+            self.assertNotIn("sqlite3", net_imports)
+            self.assertNotIn("server.database", net_imports)
+            self.assertNotIn("database", net_imports)
+            self.assertFalse(any(m.startswith("server.database.") for m in net_imports))
 
-        for literal in _collect_string_literals(tcp_tree):
-            self.assertIsNone(
-                raw_sql_pattern.search(literal),
-                f"Unexpected raw SQL in tcp_server.py: {literal!r}",
-            )
+            for literal in _collect_string_literals(net_tree):
+                self.assertIsNone(
+                    raw_sql_pattern.search(literal),
+                    f"Unexpected raw SQL in {net_path.name}: {literal!r}",
+                )
 
-        # core_services.py must not import sqlite3 or server.database and must have zero raw SQL.
+        # core_services.py must import server.models and never import sqlite3 or server.database.
         core_source = CORE_SERVICES_PY_PATH.read_text(encoding="utf-8")
         core_tree = ast.parse(core_source, filename=str(CORE_SERVICES_PY_PATH))
         core_imports = _collect_imported_modules(core_tree)
 
+        self.assertTrue(
+            "server.models" in core_imports or any(m.startswith("server.models.") for m in core_imports),
+            "core_services.py must delegate persistence to server.models",
+        )
         self.assertNotIn("sqlite3", core_imports)
         self.assertNotIn("server.database", core_imports)
         self.assertNotIn("database", core_imports)
@@ -576,36 +630,36 @@ class TestRecipeModel(IsolatedDbTestCase):
 
 
 class TestTcpServerDispatch(IsolatedDbTestCase):
-    """Controller tests for `server.tcp_server._dispatch` and HTTP/JSON error boundaries."""
+    """Controller tests for `server.tcp_socket_server._dispatch` and FEFO 14-byte error boundaries."""
 
     def test_dispatch_endpoints_and_4xx_errors(self) -> None:
-        from server import tcp_server
+        import struct
+        import threading
+        from server import packet_protocol, tcp_socket_server
 
-        status, body = tcp_server._dispatch("GET", "/api/fefo", {}, {})
+        status, body = tcp_socket_server._dispatch("GET_FEFO", {})
         self.assertEqual(status, 200)
         self.assertTrue(body["ok"])
         self.assertEqual(body["count"], 25)
 
-        status, body = tcp_server._dispatch("GET", "/api/catalogs", {}, {})
+        status, body = tcp_socket_server._dispatch("GET_CATALOGS", {})
         self.assertEqual(status, 200)
         self.assertEqual(len(body["categories"]), 20)
         self.assertEqual(body["reference_counts"]["categories"][4], 3)
 
-        status, body = tcp_server._dispatch("GET", "/api/shopping-list", {}, {})
+        status, body = tcp_socket_server._dispatch("GET_SHOPPING_LIST", {})
         self.assertEqual(status, 200)
         self.assertTrue(body["ok"])
         self.assertEqual(len(body["aisles"]), 3)
 
-        status, body = tcp_server._dispatch("GET", "/api/recipes/suggest", {}, {})
+        status, body = tcp_socket_server._dispatch("SUGGEST_RECIPES", {})
         self.assertEqual(status, 200)
         self.assertIsInstance(body, list)
         self.assertEqual(len(body), 20)
         self.assertEqual(body[0]["match_score"], 130.0)
 
-        status, body = tcp_server._dispatch(
-            "POST",
-            "/api/food/add",
-            {},
+        status, body = tcp_socket_server._dispatch(
+            "ADD_FOOD",
             {
                 "food_name": "Sản phẩm kiểm thử API",
                 "category_id": 1,
@@ -622,10 +676,8 @@ class TestTcpServerDispatch(IsolatedDbTestCase):
         self.assertEqual(body["item_id"], 26)
 
         # Adding the same product again at the same location/unit merges into item_id 26
-        dup_status, dup_body = tcp_server._dispatch(
-            "POST",
-            "/api/food/add",
-            {},
+        dup_status, dup_body = tcp_socket_server._dispatch(
+            "ADD_FOOD",
             {
                 "food_name": "sản phẩm kiểm thử api",
                 "category_id": 1,
@@ -644,69 +696,83 @@ class TestTcpServerDispatch(IsolatedDbTestCase):
         self.assertEqual(dup_body["quantity"], 5.0)
         self.assertEqual(dup_body["expiration_date"], "2026-12-01")
 
-        status, body = tcp_server._dispatch(
-            "POST",
-            "/api/food/use",
-            {},
+        status, body = tcp_socket_server._dispatch(
+            "USE_FOOD",
             {"item_id": 26, "quantity": 0.5, "reason": "API use test", "actor_device": "QA"},
         )
         self.assertEqual(status, 200)
         self.assertTrue(body["ok"])
         self.assertEqual(body["remaining_quantity"], 4.5)
 
-        # Wrong HTTP method -> 405
-        status, body = tcp_server._dispatch("POST", "/api/fefo", {}, {})
+        # Path alias still normalizes wrong method -> 405, unknown route -> 404, unknown action -> 404
+        status, body = tcp_socket_server._dispatch("POST", "/api/fefo", {}, {})
         self.assertEqual(status, 405)
         self.assertEqual(body["expected_method"], "GET")
 
-        # Unknown route -> 404
-        status, body = tcp_server._dispatch("GET", "/api/unknown-route", {}, {})
+        status, body = tcp_socket_server._dispatch("GET", "/api/unknown-route", {}, {})
         self.assertEqual(status, 404)
         self.assertEqual(body["path"], "/api/unknown-route")
 
-        # Invalid JSON body -> HttpRequestError(400) with no SQLite internals
-        with self.assertRaises(tcp_server.HttpRequestError) as ctx:
-            tcp_server._parse_json_body(b"{not-valid-json")
-        self.assertEqual(ctx.exception.status, 400)
-        self.assertNotIn("sqlite", str(ctx.exception).lower())
+        status, body = tcp_socket_server._dispatch("UNKNOWN_ACTION", {})
+        self.assertEqual(status, 404)
+        self.assertEqual(body["action"], "UNKNOWN_ACTION")
 
-        # Full socketpair roundtrip with invalid JSON does not expose SQLite internals
-        client_end, server_end = socket.socketpair()
+        # Malformed JSON inside a 14B FEFO frame raises PacketProtocolError without leaking SQLite internals
+        c_end, s_end = socket.socketpair()
         try:
-            raw_request = (
-                b"POST /api/food/add HTTP/1.1\r\n"
-                b"Host: localhost\r\n"
-                b"Content-Type: application/json\r\n"
-                b"Content-Length: 10\r\n"
-                b"\r\n"
-                b"{bad_json!"
+            bad_body = b"{not-valid-json"
+            bad_header = struct.pack(
+                packet_protocol.HEADER_FORMAT,
+                packet_protocol.MAGIC,
+                packet_protocol.PROTOCOL_VERSION,
+                packet_protocol.PacketType.REQ,
+                1,
+                len(bad_body),
             )
-            client_end.sendall(raw_request)
-            tcp_server._handle_client(server_end, ("127.0.0.1", 50000))
-            raw_response = client_end.recv(8192).decode("utf-8")
+            c_end.sendall(bad_header + bad_body)
+            with self.assertRaises(packet_protocol.PacketProtocolError) as ctx:
+                packet_protocol.recv_frame(s_end)
+            self.assertNotIn("sqlite", str(ctx.exception).lower())
+        finally:
+            c_end.close()
+            s_end.close()
+
+        # Full socketpair roundtrip with invalid ADD_FOOD payload returns 400 RES frame without SQLite leaks
+        client_end, server_end = socket.socketpair()
+        handler_thread = threading.Thread(
+            target=tcp_socket_server._handle_tcp_client,
+            args=(server_end, ("127.0.0.1", 50000)),
+            daemon=True,
+        )
+        handler_thread.start()
+        try:
+            req_frame = packet_protocol.encode_frame(
+                packet_protocol.PacketType.REQ,
+                42,
+                {"action": "ADD_FOOD", "payload": {"food_name": "", "quantity": -1}},
+            )
+            client_end.sendall(req_frame)
+            pkt_type, res_seq, resp_json, raw_hdr, _ = packet_protocol.recv_frame(client_end)
         finally:
             client_end.close()
-            try:
-                server_end.close()
-            except OSError:
-                pass
+            handler_thread.join(timeout=2.0)
 
-        self.assertTrue(raw_response.startswith("HTTP/1.1 400 Bad Request\r\n"))
-        _, resp_body_str = raw_response.split("\r\n\r\n", 1)
-        resp_json = json.loads(resp_body_str)
+        self.assertEqual(pkt_type, packet_protocol.PacketType.RES)
+        self.assertEqual(res_seq, 42)
+        self.assertTrue(raw_hdr.startswith(b"FEFO\x01\x02"))
+        self.assertFalse(resp_json["ok"])
+        self.assertEqual(resp_json["status_code"], 400)
         self.assertIn("error", resp_json)
-        lower_resp = raw_response.lower()
+        lower_resp = json.dumps(resp_json, ensure_ascii=False).lower()
         for leak in ("sqlite", "select ", "insert ", "traceback", "food_management.db"):
             self.assertNotIn(leak, lower_resp)
 
     def test_snapshot_quick_reset_and_food_name_add_update(self) -> None:
-        from server import tcp_server
+        from server import tcp_socket_server
 
         # 1. Add by custom food_name (without food_id)
-        status, added = tcp_server._dispatch(
-            "POST",
-            "/api/food/add",
-            {},
+        status, added = tcp_socket_server._dispatch(
+            "ADD_FOOD",
             {
                 "food_name": "Ức gà phi lê tươi",
                 "category_id": 1,
@@ -723,10 +789,8 @@ class TestTcpServerDispatch(IsolatedDbTestCase):
         new_item_id = added["item_id"]
 
         # 2. Update metadata of the created lot
-        status, updated = tcp_server._dispatch(
-            "POST",
-            "/api/food/update",
-            {},
+        status, updated = tcp_socket_server._dispatch(
+            "UPDATE_FOOD",
             {
                 "item_id": new_item_id,
                 "expiration_date": "2026-11-28",
@@ -738,73 +802,57 @@ class TestTcpServerDispatch(IsolatedDbTestCase):
         self.assertEqual(updated["expiration_date"], "2026-11-28")
 
         # 3. Take snapshot and verify quick reset restores clean seed state
-        status, snap = tcp_server._dispatch("POST", "/api/system/snapshot", {}, {})
+        status, snap = tcp_socket_server._dispatch("CREATE_SNAPSHOT", {})
         self.assertEqual(status, 200)
         self.assertTrue(snap["ok"])
 
-        status, reset = tcp_server._dispatch("POST", "/api/system/reset", {}, {"force_from_seed": True})
+        status, reset = tcp_socket_server._dispatch("QUICK_RESET", {"force_from_seed": True})
         self.assertEqual(status, 200)
         self.assertTrue(reset["ok"])
 
-        status, inv = tcp_server._dispatch("GET", "/api/inventory", {}, {})
+        status, inv = tcp_socket_server._dispatch("GET_INVENTORY", {})
         self.assertEqual(status, 200)
         self.assertFalse(any(it["food_name"] == "Ức gà phi lê tươi" for it in inv))
 
-    def test_static_web_serving_and_path_traversal_guard(self) -> None:
-        from server import tcp_server
+    def test_pure_tcp_status_and_packet_protocol_contract(self) -> None:
+        from server import packet_protocol, tcp_socket_server
 
-        status, body, content_type = tcp_server._serve_static("/")
+        status, st_body = tcp_socket_server._dispatch("GET_STATUS", {})
         self.assertEqual(status, 200)
-        self.assertIn("text/html", content_type)
-        self.assertIn(b"id=\"root\"", body)
-
-        # Mobile React UI served cleanly under /mobile -> client/mobile/index.html
-        status, mob_body, mob_type = tcp_server._serve_static("/mobile")
-        self.assertEqual(status, 200)
-        self.assertIn("text/html", mob_type)
-        self.assertIn(b"id=\"root\"", mob_body)
-        self.assertIn(b"/mobile/assets/", mob_body)
-
-        status, man_body, man_type = tcp_server._serve_static("/manifest.webmanifest")
-        self.assertEqual(status, 200)
-        self.assertIn("manifest+json", man_type)
-        self.assertIn(b"/mobile", man_body)
-
-        # /api/status includes LAN URLs and live connected_clients list
-        status, st_body = tcp_server._dispatch("GET", "/api/status", {}, {})
-        self.assertEqual(status, 200)
+        self.assertTrue(st_body["ok"])
         self.assertIn("lan_ip", st_body)
-        self.assertIn("mobile_url", st_body)
-        self.assertIn("connected_clients", st_body)
+        self.assertIn("tcp_port", st_body)
+        self.assertIn("udp_port", st_body)
+        self.assertIn("wireshark_filter", st_body)
+        self.assertEqual(st_body["protocol"], "FEFO/1.0 TCP Binary Frame (14B + JSON UTF-8)")
+        self.assertNotIn("mobile_url", st_body)
         self.assertIsInstance(st_body["connected_clients"], list)
+        self.assertIsInstance(st_body["recent_traces"], list)
 
-        # Path traversal must be rejected
-        status, _, _ = tcp_server._serve_static("/../server/database.py")
-        self.assertEqual(status, 404)
+        # Verify 14-byte FEFO frame format contract
+        self.assertEqual(packet_protocol.HEADER_SIZE, 14)
+        self.assertEqual(packet_protocol.DEFAULT_TCP_PORT, 9000)
+        self.assertEqual(packet_protocol.DEFAULT_UDP_PORT, 9001)
 
     def test_catalog_recipe_and_system_config_sqlite_crud(self) -> None:
-        from server import tcp_server
+        from server import tcp_socket_server
 
         # Category save & delete in SQLite
-        st, cat = tcp_server._dispatch(
-            "POST",
-            "/api/catalogs/category/save",
-            {},
+        st, cat = tcp_socket_server._dispatch(
+            "SAVE_CATEGORY",
             {"category_name": "Đồ uống thử nghiệm", "description": "Test SQLite"},
         )
         self.assertEqual(st, 200)
         self.assertTrue(cat["ok"])
-        st, deleted = tcp_server._dispatch(
-            "POST", "/api/catalogs/category/delete", {}, {"category_id": cat["category_id"]}
+        st, deleted = tcp_socket_server._dispatch(
+            "DELETE_CATEGORY", {"category_id": cat["category_id"]}
         )
         self.assertEqual(st, 200)
         self.assertTrue(deleted["ok"])
 
         # Recipe save & delete in SQLite
-        st, rec = tcp_server._dispatch(
-            "POST",
-            "/api/recipes/save",
-            {},
+        st, rec = tcp_socket_server._dispatch(
+            "SAVE_RECIPE",
             {
                 "recipe_name": "Trứng chiên hành lá test",
                 "required_ingredients": ["Trứng gà", "Hành lá"],
@@ -813,17 +861,15 @@ class TestTcpServerDispatch(IsolatedDbTestCase):
         )
         self.assertEqual(st, 200)
         self.assertTrue(rec["ok"])
-        st, del_rec = tcp_server._dispatch(
-            "POST", "/api/recipes/delete", {}, {"recipe_id": rec["recipe_id"]}
+        st, del_rec = tcp_socket_server._dispatch(
+            "DELETE_RECIPE", {"recipe_id": rec["recipe_id"]}
         )
         self.assertEqual(st, 200)
         self.assertTrue(del_rec["ok"])
 
         # System config persistence in SQLite
-        st, cfg = tcp_server._dispatch(
-            "POST",
-            "/api/system/config",
-            {},
+        st, cfg = tcp_socket_server._dispatch(
+            "UPDATE_SYSTEM_CONFIG",
             {"warning_days_threshold": 5, "fefo_high_days": 3, "pairing_pin": "9988"},
         )
         self.assertEqual(st, 200)

@@ -37,17 +37,11 @@ def get_data_version() -> int:
 
 
 def _format_status_from_cfg(cfg: Dict[str, Any]) -> Dict[str, Any]:
-    db_backend = cfg.get("db_backend", "sqlite3_local")
-    db_label = (
-        "Turso Cloud SQLite (Hrana HTTP v2)"
-        if db_backend == "turso_libsql"
-        else "SQLite 3NF + Unstructured Settings/Recipes (WAL)"
-    )
     return {
         "ok": True,
         "server": "Python Pure TCP Socket Server",
-        "database": db_label,
-        "db_backend": db_backend,
+        "database": "SQLite 3NF + Unstructured Settings/Recipes (WAL)",
+        "db_backend": "sqlite3_local",
         "data_version": _config_model.get_db_version(),
         "simulation_date": cfg["simulation_date"],
         "app_name": cfg["app_name"],
@@ -72,7 +66,7 @@ def get_sync_state(audit_limit: Union[int, str] = 200) -> Dict[str, Any]:
     """Return full hydrated snapshot (status + catalogs + inventory + audit + recipes) in 1 batch.
 
     Cached by monotonic `data_version` so multiple clients syncing simultaneously after a mutation
-    share a single DB roundtrip instead of stampeding Turso/SQLite.
+    share a single SQLite roundtrip.
     """
     parsed_limit = int(audit_limit) if audit_limit not in (None, "") else 200
     current_ver = _config_model.get_db_version()

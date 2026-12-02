@@ -10,13 +10,13 @@ interface PairingQrCodeProps {
 }
 
 export function PairingQrCode({ ip, port, pin, wifiSsid, size = 148 }: PairingQrCodeProps) {
-  const isHttpsCloud = typeof window !== 'undefined' && window.location?.protocol === 'https:';
-  const mobileUrl = isHttpsCloud
-    ? `${window.location.origin}/mobile/?autoconnect=1&pin=${encodeURIComponent(pin)}`
-    : `http://${ip}:${port}/mobile/?autoconnect=1&pin=${encodeURIComponent(pin)}`;
+  const qrPayload = useMemo(
+    () => JSON.stringify({ ip, port, pin }),
+    [ip, port, pin],
+  );
 
   const qrMatrix = useMemo(() => {
-    const qr = QRCode.create(mobileUrl, { errorCorrectionLevel: 'M' });
+    const qr = QRCode.create(qrPayload, { errorCorrectionLevel: 'M' });
     const count = qr.modules.size;
     const data = qr.modules.data;
     const cells: Array<{ x: number; y: number }> = [];
@@ -28,20 +28,20 @@ export function PairingQrCode({ ip, port, pin, wifiSsid, size = 148 }: PairingQr
       }
     }
     return { count, cells };
-  }, [mobileUrl]);
+  }, [qrPayload]);
 
   const quietZone = 2;
   const viewSize = qrMatrix.count + quietZone * 2;
 
   return (
-    <div className="qr-preview-box" aria-label={`Mã QR kết nối ${ip}:${port}`}>
+    <div className="qr-preview-box" aria-label={`Mã QR kết nối TCP ${ip}:${port}`}>
       <svg
         width={size}
         height={size}
         viewBox={`0 0 ${viewSize} ${viewSize}`}
         shapeRendering="crispEdges"
         role="img"
-        aria-label={`Mã QR ghép nối Server ${ip}:${port} PIN ${pin}`}
+        aria-label={`Mã QR ghép nối TCP Socket Server ${ip}:${port} PIN ${pin}`}
       >
         <rect x={0} y={0} width={viewSize} height={viewSize} fill="#FFFFFF" />
         {qrMatrix.cells.map((cell) => (
@@ -56,15 +56,11 @@ export function PairingQrCode({ ip, port, pin, wifiSsid, size = 148 }: PairingQr
         ))}
       </svg>
       <div className="qr-caption mono-num" style={{ textAlign: 'center', wordBreak: 'break-all' }}>
-        {typeof window !== 'undefined' && window.location?.protocol === 'https:'
-          ? `${window.location.hostname} · PIN ${pin}`
-          : `${ip}:${port} · PIN ${pin}`}
+        {ip}:{port} · PIN {pin}
       </div>
-      {wifiSsid ? (
-        <div style={{ marginTop: 2, fontSize: 11, fontWeight: 600, color: '#0369a1', textAlign: 'center' }}>
-          {wifiSsid}
-        </div>
-      ) : null}
+      <div style={{ marginTop: 2, fontSize: 11, fontWeight: 600, color: '#0E695F', textAlign: 'center' }}>
+        TCP Socket LAN{wifiSsid ? ` · ${wifiSsid}` : ''}
+      </div>
     </div>
   );
 }

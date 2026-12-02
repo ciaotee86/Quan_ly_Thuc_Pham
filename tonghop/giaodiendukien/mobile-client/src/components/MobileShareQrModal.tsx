@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, Copy, QrCode, Smartphone, Wifi, X } from 'lucide-react';
 import QRCode from 'qrcode';
+import {
+  isLivePythonServerOrigin,
+  pythonApiRequest,
+  type PythonStatusPayload,
+} from '@food-mgmt/shared-sim';
 
 interface MobileShareQrModalProps {
   open: boolean;
@@ -17,26 +22,33 @@ interface LanInfo {
 
 export function MobileShareQrModal({ open, onClose }: MobileShareQrModalProps) {
   const [lanInfo, setLanInfo] = useState<LanInfo>(() => ({
-    lanIp: typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : '127.0.0.1',
+    lanIp:
+      typeof window !== 'undefined' && window.location?.hostname
+        ? window.location.hostname
+        : '192.168.1.10',
     wifiSsid: '',
-    port: typeof window !== 'undefined' && Number(window.location?.port) ? Number(window.location.port) : 8080,
+    port: 9000,
     pin: '4829',
     connectedCount: 1,
   }));
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    if (!open || typeof window === 'undefined' || typeof fetch !== 'function') return;
+    if (!open || !isLivePythonServerOrigin()) return;
     let cancelled = false;
     const fetchLan = () => {
-      void fetch(`${window.location.origin}/api/status`)
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (cancelled || !data || typeof data !== 'object') return;
+      void pythonApiRequest<PythonStatusPayload>('GET', '/api/status')
+        .then((res) => {
+          const data = res.data;
+          if (cancelled || !res.ok || !data || typeof data !== 'object') return;
           setLanInfo({
-            lanIp: String(data.lan_ip || window.location.hostname || '127.0.0.1'),
+            lanIp: String(
+              data.lan_ip ||
+                (typeof window !== 'undefined' && window.location?.hostname) ||
+                '127.0.0.1',
+            ),
             wifiSsid: String(data.wifi_ssid || ''),
-            port: Number(data.port || window.location.port || 8080),
+            port: Number(data.tcp_port || data.port || 9000),
             pin: String(data.pairing_pin || '4829'),
             connectedCount: Array.isArray(data.connected_clients)
               ? data.connected_clients.length
@@ -55,11 +67,14 @@ export function MobileShareQrModal({ open, onClose }: MobileShareQrModalProps) {
     };
   }, [open]);
 
-  const mobileUrl = `http://${lanInfo.lanIp}:${lanInfo.port}/mobile/?autoconnect=1&pin=${encodeURIComponent(lanInfo.pin)}`;
-  const shortDisplayUrl = `http://${lanInfo.lanIp}:${lanInfo.port}/mobile/`;
+  const qrPayload = useMemo(
+    () => JSON.stringify({ ip: lanInfo.lanIp, port: lanInfo.port, pin: lanInfo.pin }),
+    [lanInfo.lanIp, lanInfo.port, lanInfo.pin],
+  );
+  const shortDisplayEndpoint = `${lanInfo.lanIp}:${lanInfo.port} · PIN ${lanInfo.pin}`;
 
   const qrMatrix = useMemo(() => {
-    const qr = QRCode.create(mobileUrl, { errorCorrectionLevel: 'M' });
+    const qr = QRCode.create(qrPayload, { errorCorrectionLevel: 'M' });
     const count = qr.modules.size;
     const data = qr.modules.data;
     const cells: Array<{ x: number; y: number }> = [];
@@ -71,7 +86,7 @@ export function MobileShareQrModal({ open, onClose }: MobileShareQrModalProps) {
       }
     }
     return { count, cells };
-  }, [mobileUrl]);
+  }, [qrPayload]);
 
   if (!open) return null;
 
@@ -80,12 +95,12 @@ export function MobileShareQrModal({ open, onClose }: MobileShareQrModalProps) {
 
   const handleCopy = () => {
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      void navigator.clipboard.writeText(shortDisplayUrl).then(() => {
+      void navigator.clipboard.writeText(qrPayload).then(() => {
         setCopied(true);
         setTimeout(() => setCopied(false), 2200);
       });
     } else {
-      window.prompt('Copy đường dẫn Mobile LAN:', shortDisplayUrl);
+      window.prompt('Copy chuỗi QR JSON TCP Socket:', qrPayload);
     }
   };
 
@@ -145,7 +160,7 @@ export function MobileShareQrModal({ open, onClose }: MobileShareQrModalProps) {
         </div>
 
         <p style={{ fontSize: 12, color: '#475569', lineHeight: 1.5, marginBottom: 12 }}>
-          Dùng camera điện thoại (cùng Wi-Fi / Hotspot) quét mã bên dưới để mở thẳng <strong>Mobile Client</strong> và tự động kết nối vào máy chủ SQLite:
+          Mở ứng dụng <strong>FEFO-Mobile.apk</strong> trên điện thoại khác (cùng Wi-Fi LAN) và quét/dán chuỗi QR JSON bên dưới để kết nối trực tiếp TCP Socket tới Server:
         </p>
 
         <div
@@ -166,7 +181,7 @@ export function MobileShareQrModal({ open, onClose }: MobileShareQrModalProps) {
             viewBox={`0 0 ${viewSize} ${viewSize}`}
             shapeRendering="crispEdges"
             role="img"
-            aria-label={`Mã QR mở ${shortDisplayUrl}`}
+            aria-label={`Mã QR kết nối TCP ${shortDisplayEndpoint}`}
           >
             <rect x={0} y={0} width={viewSize} height={viewSize} fill="#FFFFFF" />
             {qrMatrix.cells.map((cell) => (
@@ -191,12 +206,12 @@ export function MobileShareQrModal({ open, onClose }: MobileShareQrModalProps) {
               textAlign: 'center',
             }}
           >
-            {shortDisplayUrl}
+            {shortDisplayEndpoint}
           </div>
           <div style={{ marginTop: 4, fontSize: 11, color: '#64748B', display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 10 }}>
             <span>
               <Wifi size={12} style={{ verticalAlign: 'middle' }} />{' '}
-              {lanInfo.wifiSsid ? `${lanInfo.wifiSsid} (${lanInfo.lanIp})` : `LAN ${lanInfo.lanIp}:${lanInfo.port}`}
+              {lanInfo.wifiSsid ? `${lanInfo.wifiSsid} (${lanInfo.lanIp})` : `TCP ${lanInfo.lanIp}:${lanInfo.port}`}
             </span>
             <span>
               <Smartphone size={12} style={{ verticalAlign: 'middle' }} /> {lanInfo.connectedCount} thiết bị online
@@ -224,7 +239,7 @@ export function MobileShareQrModal({ open, onClose }: MobileShareQrModalProps) {
           }}
         >
           {copied ? <Check size={16} /> : <Copy size={16} />}
-          <span>{copied ? 'Đã copy đường dẫn Mobile LAN!' : 'Copy đường dẫn cho điện thoại'}</span>
+          <span>{copied ? 'Đã copy chuỗi QR JSON!' : 'Copy chuỗi QR kết nối TCP :9000'}</span>
         </button>
       </div>
     </div>

@@ -21,7 +21,7 @@ export const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
   simulated_date: DEFAULT_SIMULATED_DATE,
   use_simulated_date: true,
   server_ip: '192.168.1.10',
-  server_port: 8080,
+  server_port: 9000,
   pairing_pin: '4829',
   auto_start_listener: true,
   minimize_to_tray_on_close: true,
