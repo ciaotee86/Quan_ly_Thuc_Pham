@@ -429,6 +429,140 @@ class TestLiveTcpAndUdpServerIntegration(unittest.TestCase):
             lan_client.close()
             server_ctrl.close()
 
+    def test_admin_pin_overview_warn_push_and_client_write_restriction(self) -> None:
+        client_pushes: queue.Queue[dict[str, Any]] = queue.Queue()
+
+        admin_app = TcpJsonClient(
+            host="127.0.0.1",
+            port=self.tcp_port,
+            client_id="dsk-adm-qa",
+            device_name="FEFO-Admin (QA)",
+            role="admin",
+            timeout=5.0,
+        )
+        lan_client = TcpJsonClient(
+            host="127.0.0.1",
+            port=self.tcp_port,
+            client_id="dsk-cli-qa",
+            device_name="FEFO-Client (QA)",
+            role="client",
+            timeout=5.0,
+            on_push=client_pushes.put,
+        )
+
+        try:
+            admin_hello = admin_app.connect(send_hello=True)
+            self.assertIsNotNone(admin_hello)
+            self.assertTrue(admin_hello["ok"])
+
+            cli_hello = lan_client.connect(send_hello=True)
+            self.assertIsNotNone(cli_hello)
+            self.assertTrue(cli_hello["ok"])
+            self.assertFalse(cli_hello["restricted"])
+
+            # 1. Verify Admin PIN
+            bad_pin = admin_app.request("ADMIN_VERIFY_PIN", {"pin": "0000"})
+            self.assertFalse(bad_pin["ok"])
+            self.assertEqual(bad_pin["status_code"], 401)
+            self.assertEqual(bad_pin["code"], "INVALID_ADMIN_PIN")
+
+            good_pin = admin_app.request("ADMIN_VERIFY_PIN", {"pin": "4829"})
+            self.assertTrue(good_pin["ok"])
+            self.assertTrue(good_pin["authenticated"])
+
+            # 2. Admin overview sees lan_client but excludes admin_app from user clients
+            ov = admin_app.request("ADMIN_OVERVIEW")
+            self.assertTrue(ov["ok"])
+            self.assertGreaterEqual(ov["online_admins"], 1)
+            cids = [c["client_id"] for c in ov["clients"]]
+            self.assertIn("dsk-cli-qa", cids)
+            self.assertNotIn("dsk-adm-qa", cids)
+
+            # 3. Admin sends targeted PUSH warning -> client receives admin_notice PUSH
+            warn_res = admin_app.request(
+                "ADMIN_WARN",
+                {
+                    "title": "Nhắc kiểm kê",
+                    "message": "Kiểm tra lại hạn sữa tươi",
+                    "severity": "warning",
+                    "target_client_id": "dsk-cli-qa",
+                },
+            )
+            self.assertTrue(warn_res["ok"])
+            self.assertEqual(warn_res["delivered"], 1)
+            pushed_notice = self._wait_for_push_event(client_pushes, "admin_notice", "admin_notice")
+            self.assertEqual(pushed_notice["data"]["message"], "Kiểm tra lại hạn sữa tươi")
+
+            # 4. Admin restricts client write access -> client gets PUSH & 403 ADMIN_RESTRICTED on ADD_FOOD
+            lock_res = admin_app.request(
+                "ADMIN_RESTRICT_CLIENT",
+                {"client_id": "dsk-cli-qa", "restricted": True, "reason": "Đang khóa kiểm kê"},
+            )
+            self.assertTrue(lock_res["ok"])
+            self.assertTrue(lock_res["restricted"])
+            self._wait_for_push_event(
+                client_pushes, "client_restriction_changed", "client_restriction_changed"
+            )
+
+            blocked_add = lan_client.request(
+                "ADD_FOOD",
+                {
+                    "food_name": "Bị khóa ghi",
+                    "category_id": 1,
+                    "location_id": 1,
+                    "unit_id": 4,
+                    "quantity": 1,
+                    "expiration_date": "2026-12-10",
+                },
+            )
+            self.assertFalse(blocked_add["ok"])
+            self.assertEqual(blocked_add["status_code"], 403)
+            self.assertEqual(blocked_add["code"], "ADMIN_RESTRICTED")
+
+            # Read operations remain allowed, and Admin App itself can still write
+            cli_read = lan_client.request("GET_FEFO")
+            self.assertTrue(cli_read["ok"])
+            adm_add = admin_app.request(
+                "ADD_FOOD",
+                {
+                    "food_name": "Admin Thêm Được",
+                    "category_id": 1,
+                    "location_id": 1,
+                    "unit_id": 4,
+                    "quantity": 2,
+                    "expiration_date": "2026-12-10",
+                },
+            )
+            self.assertTrue(adm_add["ok"])
+
+            # 5. Unlock client + clear notices
+            unlock_res = admin_app.request(
+                "ADMIN_RESTRICT_CLIENT",
+                {"client_id": "dsk-cli-qa", "restricted": False},
+            )
+            self.assertTrue(unlock_res["ok"])
+            self.assertFalse(unlock_res["restricted"])
+
+            allowed_add = lan_client.request(
+                "ADD_FOOD",
+                {
+                    "food_name": "Đã mở khóa ghi",
+                    "category_id": 1,
+                    "location_id": 1,
+                    "unit_id": 4,
+                    "quantity": 1,
+                    "expiration_date": "2026-12-12",
+                },
+            )
+            self.assertTrue(allowed_add["ok"])
+
+            clr = admin_app.request("ADMIN_CLEAR_NOTICES")
+            self.assertTrue(clr["ok"])
+            self.assertGreaterEqual(clr["cleared"], 1)
+        finally:
+            lan_client.close()
+            admin_app.close()
+
     @staticmethod
     def _wait_for_push_event(
         q: queue.Queue[dict[str, Any]],

@@ -392,19 +392,31 @@ class ClientTcpBridgeApi:
         active_endpoint: dict[str, Any],
         window_holder: dict[str, Any],
         initial_client: TcpJsonClient | None = None,
+        *,
+        role: str = "client",
+        app_mode: str = "client",
+        window_title_prefix: str = "Maison FEFO — Desktop Client",
     ) -> None:
         self._static_root = static_root
         self._active_endpoint = active_endpoint
         self._window_holder = window_holder
         self._lock = threading.RLock()
         self._client: TcpJsonClient | None = initial_client
+        self._role = (role or "client").strip().lower() or "client"
+        self._app_mode = (app_mode or "client").strip().lower() or "client"
+        self._window_title_prefix = window_title_prefix
+        default_prefix = "dsk-adm" if self._role == "admin" else "dsk-cli"
         self._client_id = (
             initial_client.client_id
             if initial_client is not None
-            else f"dsk-cli-{uuid.uuid4().hex[:6]}"
+            else f"{default_prefix}-{uuid.uuid4().hex[:6]}"
         )
-        self._device_name = _build_device_label(str(active_endpoint.get("member_name", "")))
-        self._role = "client"
+        member_label = str(active_endpoint.get("member_name", ""))
+        self._device_name = (
+            f"FEFO-Admin ({socket.gethostname() or 'PC'})"
+            if self._role == "admin" and not member_label.strip()
+            else _build_device_label(member_label)
+        )
 
         self._push_queue: queue.Queue[tuple[str, Any] | None] = queue.Queue()
         self._push_stop = threading.Event()
@@ -469,15 +481,14 @@ class ClientTcpBridgeApi:
     def _build_client_html(self) -> str:
         host = str(self._active_endpoint.get("host") or "127.0.0.1")
         port = int(self._active_endpoint.get("port") or DEFAULT_TCP_PORT)
-        device_name = _build_device_label(str(self._active_endpoint.get("member_name", "")))
         return _build_inlined_concept_a_html(
             self._static_root,
-            "client",
+            self._app_mode,
             extra_globals={
                 "__FEFO_TCP_HOST": host,
                 "__FEFO_TCP_PORT": port,
                 "__FEFO_UDP_PORT": DEFAULT_UDP_PORT,
-                "__FEFO_DEVICE_NAME": device_name,
+                "__FEFO_DEVICE_NAME": self._device_name,
             },
         )
 
@@ -592,16 +603,15 @@ class ClientTcpBridgeApi:
         self,
         client_id: str = "",
         device_name: str = "",
-        role: str = "client",
+        role: str = "",
     ) -> str:
         with self._lock:
             if client_id.strip():
                 self._client_id = client_id.strip()
             if device_name.strip():
                 self._device_name = device_name.strip()
-            else:
-                self._device_name = _build_device_label(str(self._active_endpoint.get("member_name", "")))
-            self._role = (role or "client").strip().lower() or "client"
+            if role.strip():
+                self._role = role.strip().lower()
             host = str(self._active_endpoint.get("host") or "127.0.0.1")
             port = int(self._active_endpoint.get("port") or DEFAULT_TCP_PORT)
             existing = (
@@ -668,14 +678,18 @@ class ClientTcpBridgeApi:
         clean_host = _sanitize_host(host)
         resolved_port = _sanitize_port(port)
         clean_member = str(member_name or "").strip()
-        device_label = _build_device_label(clean_member)
+        device_label = (
+            f"FEFO-Admin ({socket.gethostname() or 'PC'})"
+            if self._role == "admin" and not clean_member
+            else _build_device_label(clean_member)
+        )
 
         new_client = TcpJsonClient(
             host=clean_host,
             port=resolved_port,
             client_id=self._client_id,
             device_name=device_label,
-            role="client",
+            role=self._role,
             timeout=2.0,
             on_push=self._on_tcp_push,
             on_disconnect=self._on_tcp_disconnect,
@@ -708,7 +722,7 @@ class ClientTcpBridgeApi:
         _save_config(clean_host, resolved_port, clean_member)
         win = self._window_holder.get("win")
         if win is not None:
-            win.set_title(f"Maison FEFO — Desktop Client ({clean_host}:{resolved_port})")
+            win.set_title(f"{self._window_title_prefix} ({clean_host}:{resolved_port})")
             win.load_html(self._build_client_html())
         return {"ok": True, "host": clean_host, "port": resolved_port}
 
@@ -740,13 +754,22 @@ def _try_connect_endpoint(
     port: int,
     member_name: str,
     timeout: float = 1.2,
+    *,
+    role: str = "client",
 ) -> TcpJsonClient | None:
+    clean_role = (role or "client").strip().lower() or "client"
+    id_prefix = "dsk-adm" if clean_role == "admin" else "dsk-cli"
+    dev_label = (
+        f"FEFO-Admin ({socket.gethostname() or 'PC'})"
+        if clean_role == "admin" and not member_name.strip()
+        else _build_device_label(member_name)
+    )
     client = TcpJsonClient(
         host=host,
         port=port,
-        client_id=f"dsk-cli-{uuid.uuid4().hex[:6]}",
-        device_name=_build_device_label(member_name),
-        role="client",
+        client_id=f"{id_prefix}-{uuid.uuid4().hex[:6]}",
+        device_name=dev_label,
+        role=clean_role,
         timeout=timeout,
     )
     try:
@@ -760,7 +783,11 @@ def _try_connect_endpoint(
     return None
 
 
-def _auto_connect_startup(active_endpoint: dict[str, Any]) -> TcpJsonClient | None:
+def _auto_connect_startup(
+    active_endpoint: dict[str, Any],
+    *,
+    role: str = "client",
+) -> TcpJsonClient | None:
     """Auto-connect order: (1) saved LAN config, (2) UDP :9001 discovery, (3) 127.0.0.1:9000."""
     member_name = str(active_endpoint.get("member_name") or "")
     saved_host = _sanitize_host(str(active_endpoint.get("host") or "127.0.0.1"))
@@ -770,7 +797,7 @@ def _auto_connect_startup(active_endpoint: dict[str, Any]) -> TcpJsonClient | No
     # (1) Saved LAN config
     if saved_host:
         tried.add((saved_host, saved_port))
-        client = _try_connect_endpoint(saved_host, saved_port, member_name, timeout=1.0)
+        client = _try_connect_endpoint(saved_host, saved_port, member_name, timeout=1.0, role=role)
         if client is not None:
             active_endpoint["host"] = saved_host
             active_endpoint["port"] = saved_port
@@ -785,7 +812,7 @@ def _auto_connect_startup(active_endpoint: dict[str, Any]) -> TcpJsonClient | No
         if not lan_host or (lan_host, tcp_port) in tried:
             continue
         tried.add((lan_host, tcp_port))
-        client = _try_connect_endpoint(lan_host, tcp_port, member_name, timeout=1.2)
+        client = _try_connect_endpoint(lan_host, tcp_port, member_name, timeout=1.2, role=role)
         if client is not None:
             active_endpoint["host"] = lan_host
             active_endpoint["port"] = tcp_port
@@ -795,7 +822,7 @@ def _auto_connect_startup(active_endpoint: dict[str, Any]) -> TcpJsonClient | No
     # (3) Loopback fallback (127.0.0.1:9000)
     fallback = ("127.0.0.1", DEFAULT_TCP_PORT)
     if fallback not in tried:
-        client = _try_connect_endpoint(fallback[0], fallback[1], member_name, timeout=1.0)
+        client = _try_connect_endpoint(fallback[0], fallback[1], member_name, timeout=1.0, role=role)
         if client is not None:
             active_endpoint["host"] = fallback[0]
             active_endpoint["port"] = fallback[1]
@@ -805,25 +832,39 @@ def _auto_connect_startup(active_endpoint: dict[str, Any]) -> TcpJsonClient | No
     return None
 
 
-def main() -> None:
+def launch_desktop_app(
+    *,
+    role: str = "client",
+    app_mode: str = "client",
+    window_title_prefix: str = "Maison FEFO — Desktop Client",
+    storage_folder: str = "ClientWebView2",
+) -> None:
     static_root = _resolve_static_root()
     cfg = _load_saved_config()
     active_endpoint = dict(cfg)
 
-    initial_client = _auto_connect_startup(active_endpoint)
+    initial_client = _auto_connect_startup(active_endpoint, role=role)
 
-    storage_dir = CONFIG_DIR / "ClientWebView2"
+    storage_dir = CONFIG_DIR / storage_folder
     storage_dir.mkdir(parents=True, exist_ok=True)
 
     window_holder: dict[str, Any] = {"win": None}
-    api = ClientTcpBridgeApi(static_root, active_endpoint, window_holder, initial_client)
+    api = ClientTcpBridgeApi(
+        static_root,
+        active_endpoint,
+        window_holder,
+        initial_client,
+        role=role,
+        app_mode=app_mode,
+        window_title_prefix=window_title_prefix,
+    )
 
     if initial_client is not None:
-        initial_title = f"Maison FEFO — Desktop Client ({active_endpoint['host']}:{active_endpoint['port']})"
+        initial_title = f"{window_title_prefix} ({active_endpoint['host']}:{active_endpoint['port']})"
         initial_html = api._build_client_html()
         bg_color = "#F5F1E8"
     else:
-        initial_title = "Maison FEFO — Kết nối Server LAN (:9000)"
+        initial_title = f"{window_title_prefix} — Kết nối Server LAN (:9000)"
         initial_html = _setup_page_html(
             active_endpoint["host"],
             active_endpoint["port"],
@@ -836,8 +877,8 @@ def main() -> None:
         title=initial_title,
         html=initial_html,
         js_api=api,
-        width=1280,
-        height=820,
+        width=1320 if role == "admin" else 1280,
+        height=840 if role == "admin" else 820,
         min_size=(960, 640),
         background_color=bg_color,
     )
@@ -857,14 +898,14 @@ def main() -> None:
 
     def open_server_picker() -> None:
         api.disconnect_tcp_client()
-        window.set_title("Maison FEFO — Kết nối Server LAN (:9000)")
+        window.set_title(f"{window_title_prefix} — Kết nối Server LAN (:9000)")
         window.load_html(
             _setup_page_html(
                 str(active_endpoint.get("host") or "127.0.0.1"),
                 int(active_endpoint.get("port") or DEFAULT_TCP_PORT),
                 str(active_endpoint.get("member_name") or ""),
                 f"Máy chủ hiện tại: {active_endpoint.get('host')}:{active_endpoint.get('port')}. "
-                "Bạn có thể đổi Tên thành viên, quét UDP :9001 hoặc nhập IP LAN khác.",
+                "Bạn có thể đổi Tên hiển thị, quét UDP :9001 hoặc nhập IP LAN khác.",
             )
         )
 
@@ -885,7 +926,7 @@ def main() -> None:
             "Kết nối",
             [
                 wm.MenuAction("Quét & Kết nối Server LAN (UDP :9001)", scan_and_connect_lan),
-                wm.MenuAction("Đổi Tên thành viên / Đổi IP Server", open_server_picker),
+                wm.MenuAction("Đổi Tên hiển thị / Đổi IP Server", open_server_picker),
                 wm.MenuSeparator(),
                 wm.MenuAction("Tải lại", reload_client),
                 wm.MenuAction("Thoát", quit_client),
@@ -903,6 +944,15 @@ def main() -> None:
         )
     finally:
         api.shutdown()
+
+
+def main() -> None:
+    launch_desktop_app(
+        role="client",
+        app_mode="client",
+        window_title_prefix="Maison FEFO — Desktop Client",
+        storage_folder="ClientWebView2",
+    )
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-export type AppRoleMode = 'web-client' | 'server-console' | 'combined-test';
+export type AppRoleMode = 'web-client' | 'admin-console' | 'server-console' | 'combined-test';
 
 function isTestRunnerUserAgent(): boolean {
   const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '').toLowerCase() : '';
@@ -47,16 +47,19 @@ export function detectAppRoleMode(): AppRoleMode {
   )
     .trim()
     .toLowerCase();
+  if (appMode === 'admin' || appMode === 'admin-console') return 'admin-console';
   if (appMode === 'server' || appMode === 'server-console') return 'server-console';
   if (appMode === 'client' || appMode === 'web-client') return 'web-client';
 
   const params = new URLSearchParams(window.location?.search ?? '');
   const qMode = params.get('mode');
+  if (qMode === 'admin') return 'admin-console';
   if (qMode === 'server') return 'server-console';
   if (qMode === 'client') return 'web-client';
 
   const path = (window.location?.pathname ?? '/').toLowerCase();
-  if (path.startsWith('/server') || path.startsWith('/admin')) return 'server-console';
+  if (path.startsWith('/admin')) return 'admin-console';
+  if (path.startsWith('/server')) return 'server-console';
 
   if (isLivePythonRuntime()) return 'web-client';
   return 'combined-test';

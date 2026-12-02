@@ -728,3 +728,112 @@ body {
   font-weight: 600;
   color: var(--accent);
 }
+
+/* Admin App: PIN Gate, Live Warning Banners & Client Control */
+.admin-pin-gate {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: radial-gradient(circle at top left, rgba(201, 159, 73, 0.16), transparent 45%), #F5F1E8;
+}
+
+.admin-pin-card {
+  width: 100%;
+  max-width: 440px;
+  padding: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.admin-pin-crest {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #082421;
+  color: #F5E1A8;
+  border: 1.5px solid #C99F49;
+}
+
+.admin-warn-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.admin-quick-templates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.admin-notice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.admin-notice-item {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle, #D9D2C5);
+  background: #FFFEFB;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.admin-notice-item.is-warning {
+  border-left: 4px solid #C99F49;
+  background: #FFFBF2;
+}
+
+.admin-notice-item.is-critical {
+  border-left: 4px solid #B8332A;
+  background: #FFF5F4;
+}
+
+.admin-notice-item.is-info {
+  border-left: 4px solid #0E695F;
+  background: #F3FAF8;
+}
+
+.admin-notice-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.global-admin-notice-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  margin-bottom: 12px;
+  border: 1px solid #C99F49;
+  background: #FFF9EB;
+  color: #4A3710;
+}
+
+.global-admin-notice-banner.is-critical {
+  border-color: #C94035;
+  background: #FDECEB;
+  color: #701C15;
+}
+
+.global-admin-notice-banner.is-info {
+  border-color: #1A7A6E;
+  background: #EAF7F5;
+  color: #083B35;
+}

@@ -145,6 +145,77 @@ export interface AiRecipeSuggestionResponse {
   error_message?: string;
 }
 
+export interface AdminNotice {
+  id: string;
+  title: string;
+  message: string;
+  severity: 'info' | 'warning' | 'critical' | string;
+  target_client_id?: string;
+  sender?: string;
+  created_at?: string;
+  timestamp?: string;
+}
+
+export interface AdminRestrictedClientInfo {
+  client_id: string;
+  restricted: boolean;
+  reason: string;
+  updated_at?: string;
+}
+
+export interface AdminClientEntry extends ConnectedClientSession {
+  role?: string;
+  restricted?: boolean;
+  restricted_reason?: string;
+  write_locked?: boolean;
+}
+
+export interface AdminOverviewData {
+  ok: boolean;
+  clients: AdminClientEntry[];
+  restricted_clients: Record<string, AdminRestrictedClientInfo>;
+  global_write_locked?: boolean;
+  notices: AdminNotice[];
+  online_admins?: number;
+  runtime_control?: PythonRuntimeControlPayload;
+  pairing_pin?: string;
+  lan_ip?: string;
+  wifi_ssid?: string;
+  tcp_port?: number;
+  udp_port?: number;
+  recent_traces?: PythonPacketTracePayload[];
+}
+
+export async function verifyAdminPin(pin: string): Promise<PythonHttpResult<{ ok: boolean; authenticated: boolean; message?: string }>> {
+  return pythonApiRequest('POST', 'ADMIN_VERIFY_PIN', { pin }, { 'X-Explicit-Action': '1' });
+}
+
+export async function fetchAdminOverview(): Promise<PythonHttpResult<AdminOverviewData>> {
+  return pythonApiRequest<AdminOverviewData>('GET', 'ADMIN_OVERVIEW');
+}
+
+export async function sendAdminWarning(input: {
+  title: string;
+  message: string;
+  severity: 'info' | 'warning' | 'critical';
+  target_client_id?: string;
+  sender?: string;
+}): Promise<PythonHttpResult<{ ok: boolean; notice: AdminNotice; delivered: number }>> {
+  return pythonApiRequest('POST', 'ADMIN_WARN', input as unknown as Record<string, unknown>, { 'X-Explicit-Action': '1' });
+}
+
+export async function setClientRestriction(input: {
+  client_id: string;
+  restricted: boolean;
+  reason?: string;
+}): Promise<PythonHttpResult<{ ok: boolean; client_id: string; restricted: boolean; reason: string }>> {
+  return pythonApiRequest('POST', 'ADMIN_RESTRICT_CLIENT', input as unknown as Record<string, unknown>, { 'X-Explicit-Action': '1' });
+}
+
+export async function clearAdminNotices(): Promise<PythonHttpResult<{ ok: boolean; cleared: number }>> {
+  return pythonApiRequest('POST', 'ADMIN_CLEAR_NOTICES', {}, { 'X-Explicit-Action': '1' });
+}
+
 export async function requestAiRecipeSuggestions(
   focusFoodName = '',
   systemDate?: string,
@@ -187,18 +258,34 @@ export function hasNativeBridge(): boolean {
   );
 }
 
+export function isAdminAppRole(): boolean {
+  const win = getNativeBridgeWindow();
+  if (!win) return false;
+  const appMode = String(win.__FEFO_APP_MODE ?? '').trim().toLowerCase();
+  if (appMode === 'admin' || appMode === 'admin-console') return true;
+  if (appMode === 'server' || appMode === 'server-console' || appMode === 'client' || appMode === 'web-client' || appMode === 'mobile') {
+    return false;
+  }
+  const params = new URLSearchParams(window.location?.search ?? '');
+  const qMode = (params.get('mode') ?? '').trim().toLowerCase();
+  if (qMode === 'admin') return true;
+  if (qMode === 'server' || qMode === 'client') return false;
+  const pathname = (window.location?.pathname ?? '/').toLowerCase();
+  return pathname.startsWith('/admin');
+}
+
 export function isServerAppRole(): boolean {
   const win = getNativeBridgeWindow();
   if (!win) return false;
   const appMode = String(win.__FEFO_APP_MODE ?? '').trim().toLowerCase();
   if (appMode === 'server' || appMode === 'server-console') return true;
-  if (appMode === 'client' || appMode === 'web-client' || appMode === 'mobile') return false;
+  if (appMode === 'admin' || appMode === 'admin-console' || appMode === 'client' || appMode === 'web-client' || appMode === 'mobile') return false;
   const params = new URLSearchParams(window.location?.search ?? '');
   const qMode = (params.get('mode') ?? '').trim().toLowerCase();
   if (qMode === 'server') return true;
-  if (qMode === 'client') return false;
+  if (qMode === 'admin' || qMode === 'client') return false;
   const pathname = (window.location?.pathname ?? '/').toLowerCase();
-  return pathname.startsWith('/server') || pathname.startsWith('/admin');
+  return pathname.startsWith('/server');
 }
 
 export async function waitForNativeBridgeReady(timeoutMs = 2500): Promise<void> {
@@ -383,9 +470,10 @@ export async function pythonApiRequest<T = Record<string, unknown>>(
   const started = Date.now();
   try {
     const isServerRole = isServerAppRole();
+    const isAdminRole = !isServerRole && isAdminAppRole();
     const headers: Record<string, string> = {
       Accept: 'application/json',
-      'X-Client-Role': isServerRole ? 'server' : 'client',
+      'X-Client-Role': isAdminRole ? 'admin' : isServerRole ? 'server' : 'client',
       ...(activePythonClientId ? { 'X-Client-Id': activePythonClientId } : {}),
       ...extraHeaders,
     };
@@ -489,6 +577,7 @@ export function mapPythonErrorToProtocolError(
   else if (rawCode === 'DB_ERROR' || res.status === 500) code = 'DB_ERROR';
   else if (rawCode === 'CONFLICT_STALE_STOCK' || res.status === 409) code = 'CONFLICT_STALE_STOCK';
   else if (rawCode === 'ERR_INSUFFICIENT_STOCK') code = 'ERR_INSUFFICIENT_STOCK';
+  else if (rawCode === 'ADMIN_RESTRICTED' || res.status === 403) code = 'ADMIN_RESTRICTED';
   return {
     code,
     message: res.error || fallbackMessage,

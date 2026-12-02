@@ -2,8 +2,10 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  Bell,
   Camera,
   Flame,
+  Lock,
   Package,
   Plus,
   QrCode,
@@ -14,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   isLivePythonServerOrigin,
+  type AdminNotice,
   type ClientConnectionState,
 } from '@food-mgmt/shared-sim';
 import { formatIsoDateShort, type MobileScreenId } from '../domain/food-lot-presentation';
@@ -82,8 +85,33 @@ export function MobileShell({
 }: MobileShellProps) {
   const [internalFabMenuOpen, setInternalFabMenuOpen] = useState(false);
   const [shareQrOpen, setShareQrOpen] = useState(false);
+  const [adminNotice, setAdminNotice] = useState<AdminNotice | null>(null);
+  const [adminRestriction, setAdminRestriction] = useState<{ restricted: boolean; reason: string } | null>(null);
   const fabContainerRef = useRef<HTMLDivElement | null>(null);
   const isLivePythonMode = isLivePythonServerOrigin();
+
+  useEffect(() => {
+    const onNotice = (event: Event) => {
+      const detail = (event as CustomEvent<AdminNotice>).detail;
+      if (detail && detail.message) {
+        setAdminNotice(detail);
+      }
+    };
+    const onRestrict = (event: Event) => {
+      const detail = (event as CustomEvent<{ restricted: boolean; reason: string }>).detail;
+      if (!detail || !detail.restricted) {
+        setAdminRestriction(null);
+      } else {
+        setAdminRestriction({ restricted: true, reason: detail.reason || '' });
+      }
+    };
+    window.addEventListener('fefo:admin-notice', onNotice);
+    window.addEventListener('fefo:client-restriction', onRestrict);
+    return () => {
+      window.removeEventListener('fefo:admin-notice', onNotice);
+      window.removeEventListener('fefo:client-restriction', onRestrict);
+    };
+  }, []);
 
   const fabMenuOpen =
     controlledFabMenuOpen !== undefined ? controlledFabMenuOpen : internalFabMenuOpen;
@@ -260,6 +288,51 @@ export function MobileShell({
             </div>
           </div>
         )}
+
+        {/* Admin Live Notice & Restriction Banners via TCP PUSH */}
+        {hasEnteredShell && adminNotice ? (
+          <div
+            className="offline-banner mob-offline-banner-wrap"
+            style={{ background: '#FFF9EB', color: '#4A3710', borderColor: '#C99F49' }}
+            role="alert"
+            data-testid="mob-admin-notice-banner"
+          >
+            <div className="mob-offline-banner-text">
+              <Bell size={16} style={{ marginTop: 2, flexShrink: 0 }} aria-hidden="true" />
+              <div>
+                <div style={{ fontWeight: 700 }}>{adminNotice.title || 'Thông báo từ Admin'}</div>
+                <div className="t-micro" style={{ color: 'inherit' }}>{adminNotice.message}</div>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ minHeight: 32, padding: '0 8px', color: 'inherit' }}
+              onClick={() => setAdminNotice(null)}
+              aria-label="Đóng thông báo Admin"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        ) : null}
+
+        {hasEnteredShell && adminRestriction?.restricted ? (
+          <div
+            className="offline-banner mob-offline-banner-wrap"
+            role="alert"
+            data-testid="mob-admin-restricted-banner"
+          >
+            <div className="mob-offline-banner-text">
+              <Lock size={16} style={{ marginTop: 2, flexShrink: 0 }} aria-hidden="true" />
+              <div>
+                <div style={{ fontWeight: 700 }}>Admin bật chế độ Chỉ đọc</div>
+                <div className="t-micro" style={{ color: 'inherit' }}>
+                  {adminRestriction.reason || 'Admin đang tạm khóa quyền thêm/sửa/xóa trên thiết bị này.'}
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : null}
 
         {/* Active Screen Content */}
         {children}

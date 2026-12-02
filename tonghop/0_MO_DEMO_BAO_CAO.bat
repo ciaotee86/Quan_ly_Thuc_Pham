@@ -28,13 +28,15 @@ echo [1/3] May chu TCP cong 9000 dang chay san - khong mo trung cua so.
 echo [2/3] Cong TCP 9000 da san sang.
 
 :OPEN_DESKTOP_UIS
-echo [3/3] Dang mo Giao dien Concept A (Server Control + Desktop Client)...
+echo [3/3] Dang mo Giao dien Concept A (Server Control + Admin App + Desktop Client)...
 where pythonw >nul 2>&1
 if %errorlevel%==0 (
     start "" pythonw desktop-exe/server_desktop_app.py
+    start "" pythonw desktop-exe/admin_desktop_app.py
     start "" pythonw desktop-exe/client_desktop_app.py
 ) else (
     start "[SERVER UI] Concept A" /min python desktop-exe/server_desktop_app.py
+    start "[ADMIN APP] Concept A" /min python desktop-exe/admin_desktop_app.py
     start "[CLIENT UI] Concept A" /min python desktop-exe/client_desktop_app.py
 )
 
@@ -43,7 +45,8 @@ echo ======================================================================
 echo   HE THONG PURE TCP SOCKET (:9000) DA SAN SANG!
 echo   - Cua so lenh Server (fefo-server^>): Quan sat log & go lenh truc tiep
 echo   - Server Control UI (Concept A)    : Ket noi 127.0.0.1:9000 (Socket)
-echo   - Desktop Client UI (Concept A)    : Tu dong do UDP :9001 -> TCP :9000
+echo   - Admin App (Quan tri Client)      : Tu dong do UDP :9001 -^> TCP :9000 (PIN: 4829)
+echo   - Desktop Client UI (Concept A)    : Tu dong do UDP :9001 -^> TCP :9000
 echo   - Bat goi tin Wireshark            : loc  tcp.port == 9000
 echo   - Neu dien thoai / may LAN khong ket noi duoc, chay quyen Admin file:
 echo     MO_FIREWALL_LAN_9000.bat

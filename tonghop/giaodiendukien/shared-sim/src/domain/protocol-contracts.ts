@@ -37,6 +37,7 @@ export type ProtocolErrorCode =
   | 'ERR_INSUFFICIENT_STOCK'
   | 'CONFLICT_STALE_STOCK'
   | 'CONSTRAINT_IN_USE'
+  | 'ADMIN_RESTRICTED'
   | 'AI_UNREADABLE';
 
 export interface ProtocolError {

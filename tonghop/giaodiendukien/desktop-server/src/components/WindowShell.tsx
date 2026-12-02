@@ -8,6 +8,8 @@ import {
   FolderCog,
   History,
   LayoutDashboard,
+  Lock,
+  LogOut,
   Menu,
   Minus,
   Package,
@@ -17,10 +19,12 @@ import {
   RotateCcw,
   Server,
   Settings,
+  Shield,
   Users,
+  X,
   PanelBottomClose,
 } from 'lucide-react';
-import type { ServerStatusSnapshot } from '@food-mgmt/shared-sim';
+import type { AdminNotice, ServerStatusSnapshot } from '@food-mgmt/shared-sim';
 import type { AppRoleMode } from '../domain/app-role-mode';
 import { isLivePythonRuntime } from '../domain/app-role-mode';
 import type { DesktopScreenId } from '../state/useDesktopServer';
@@ -42,6 +46,7 @@ interface WindowShellProps {
   onToggleTrayPopover: () => void;
   onRecoverDb: () => void;
   onReconnectClient?: () => void;
+  onAdminLogout?: () => void;
   drawer?: ReactNode;
   children: ReactNode;
 }
@@ -78,6 +83,17 @@ const SERVER_CONSOLE_NAV_ITEMS: NavItemDef[] = [
   { id: 'DSK-07', label: 'Cài đặt & CSDL SQLite', group: 'main', icon: Settings },
 ];
 
+const ADMIN_CONSOLE_NAV_ITEMS: NavItemDef[] = [
+  { id: 'DSK-01', label: 'Tổng quan Kho bếp', group: 'main', icon: LayoutDashboard },
+  { id: 'DSK-02', label: 'Đề xuất FEFO & Món', group: 'main', icon: Flame },
+  { id: 'DSK-03', label: 'Kho thực phẩm', group: 'main', icon: Package },
+  { id: 'DSK-04', label: 'Cảnh báo & Đi chợ', group: 'main', icon: Bell },
+  { id: 'DSK-05', label: 'Nhật ký kho', group: 'main', icon: History },
+  { id: 'DSK-06', label: 'Danh mục & Công thức', group: 'main', icon: FolderCog },
+  { id: 'DSK-08', label: 'Quản trị Client & Cảnh báo', group: 'admin', icon: Shield },
+  { id: 'DSK-07', label: 'Cài đặt hệ thống', group: 'admin', icon: Settings },
+];
+
 export function WindowShell({
   roleMode = 'combined-test',
   status,
@@ -94,13 +110,17 @@ export function WindowShell({
   onToggleTrayPopover,
   onRecoverDb,
   onReconnectClient,
+  onAdminLogout,
   drawer,
   children,
 }: WindowShellProps) {
   const isWebClient = roleMode === 'web-client';
   const isServerConsole = roleMode === 'server-console';
+  const isAdminConsole = roleMode === 'admin-console';
   const isLiveRuntime = isLivePythonRuntime();
   const [showTimeTools, setShowTimeTools] = useState<boolean>(() => !isLiveRuntime);
+  const [adminNotice, setAdminNotice] = useState<AdminNotice | null>(null);
+  const [restrictedInfo, setRestrictedInfo] = useState<{ restricted: boolean; reason: string } | null>(null);
   const [liveClock, setLiveClock] = useState<string>(() => {
     try {
       return new Intl.DateTimeFormat('vi-VN', {
@@ -142,6 +162,31 @@ export function WindowShell({
     }, 1000);
     return () => window.clearInterval(timer);
   }, [isLiveRuntime, status.system_config.timezone]);
+
+  useEffect(() => {
+    if (!isWebClient) return;
+    const onNotice = (event: Event) => {
+      const detail = (event as CustomEvent<AdminNotice>).detail;
+      if (detail && detail.message) {
+        setAdminNotice(detail);
+      }
+    };
+    const onRestrict = (event: Event) => {
+      const detail = (event as CustomEvent<{ restricted: boolean; reason: string }>).detail;
+      if (!detail || !detail.restricted) {
+        setRestrictedInfo(null);
+      } else {
+        setRestrictedInfo({ restricted: true, reason: detail.reason || '' });
+      }
+    };
+    window.addEventListener('fefo:admin-notice', onNotice);
+    window.addEventListener('fefo:client-restriction', onRestrict);
+    return () => {
+      window.removeEventListener('fefo:admin-notice', onNotice);
+      window.removeEventListener('fefo:client-restriction', onRestrict);
+    };
+  }, [isWebClient]);
+
   const activeClients = status.connected_clients.filter((c) => c.status === 'Connected').length;
   const alertCount = status.alerts_summary.total_alert_badge_count;
   const serverRunning = status.runtime.server_running;
@@ -150,9 +195,11 @@ export function WindowShell({
 
   const navSource = isWebClient
     ? WEB_CLIENT_NAV_ITEMS
-    : isServerConsole
-      ? SERVER_CONSOLE_NAV_ITEMS
-      : COMBINED_NAV_ITEMS;
+    : isAdminConsole
+      ? ADMIN_CONSOLE_NAV_ITEMS
+      : isServerConsole
+        ? SERVER_CONSOLE_NAV_ITEMS
+        : COMBINED_NAV_ITEMS;
   const mainNav = navSource.filter((i) => i.group === 'main');
   const adminNav = navSource.filter((i) => i.group === 'admin');
 
@@ -177,21 +224,27 @@ export function WindowShell({
               <span className="wb-app-name">
                 {isWebClient
                   ? 'Maison FEFO — Kho Bếp Gia Đình'
-                  : isServerConsole
-                    ? 'Maison FEFO — Quản trị Máy chủ'
-                    : 'Maison FEFO — Quản lý Thực phẩm'}
+                  : isAdminConsole
+                    ? 'Maison FEFO — Admin Console'
+                    : isServerConsole
+                      ? 'Maison FEFO — Quản trị Máy chủ'
+                      : 'Maison FEFO — Quản lý Thực phẩm'}
               </span>
               <span className="wb-app-tagline">
-                {isServerConsole
-                  ? 'Pure TCP Socket (:9000) & Telemetry Console'
-                  : 'Tinh hoa Quản trị Kho Bếp'}
+                {isAdminConsole
+                  ? 'Full User + Quản trị Client & Cảnh báo (TCP :9000)'
+                  : isServerConsole
+                    ? 'Pure TCP Socket (:9000) & Telemetry Console'
+                    : 'Tinh hoa Quản trị Kho Bếp'}
               </span>
             </div>
           </div>
           <span className="wb-prototype-pill" data-testid="dsk-prototype-badge">
             {isWebClient
               ? `TCP Socket LAN · ${status.system_config.server_ip}:${status.system_config.server_port}`
-              : `TCP :${status.system_config.server_port} · UDP :9001 • SQLite 3NF (WAL)`}
+              : isAdminConsole
+                ? `ADMIN CONSOLE · TCP :${status.system_config.server_port} · ${activeClients} Clients`
+                : `TCP :${status.system_config.server_port} · UDP :9001 • SQLite 3NF (WAL)`}
           </span>
         </div>
 
@@ -239,12 +292,25 @@ export function WindowShell({
               <button
                 type="button"
                 className="wb-chrome-icon-btn"
-                onClick={() => onNavigate('DSK-07')}
-                title="Cài đặt hệ thống (Ctrl+,)"
-                aria-label="Mở cài đặt hệ thống"
+                onClick={() => onNavigate(isAdminConsole ? 'DSK-08' : 'DSK-07')}
+                title={isAdminConsole ? 'Quản trị Client & Cảnh báo' : 'Cài đặt hệ thống (Ctrl+,)'}
+                aria-label={isAdminConsole ? 'Mở quản trị Client' : 'Mở cài đặt hệ thống'}
               >
-                <Settings size={15} />
+                {isAdminConsole ? <Shield size={15} /> : <Settings size={15} />}
               </button>
+
+              {isAdminConsole && onAdminLogout ? (
+                <button
+                  type="button"
+                  className="wb-chrome-icon-btn"
+                  onClick={onAdminLogout}
+                  title="Khóa phiên Admin"
+                  aria-label="Khóa phiên Admin"
+                  data-testid="dsk-admin-logout-btn"
+                >
+                  <LogOut size={15} />
+                </button>
+              ) : null}
 
               <button
                 type="button"
@@ -422,7 +488,11 @@ export function WindowShell({
               <div className="sidebar-crest-text">
                 <span className="sidebar-crest-title">Maison FEFO</span>
                 <span className="sidebar-crest-sub">
-                  {isServerConsole ? 'Trung tâm Điều phối' : 'Bếp Gia Đình Thông Minh'}
+                  {isAdminConsole
+                    ? 'Cổng Quản trị Admin'
+                    : isServerConsole
+                      ? 'Trung tâm Điều phối'
+                      : 'Bếp Gia Đình Thông Minh'}
                 </span>
               </div>
             ) : null}
@@ -524,6 +594,45 @@ export function WindowShell({
         </nav>
 
         <main className="wb-workspace">
+          {isWebClient && adminNotice ? (
+            <div
+              className={`global-admin-notice-banner is-${adminNotice.severity || 'warning'}`}
+              role="alert"
+              data-testid="dsk-client-admin-notice"
+            >
+              <div className="inline-icon-text">
+                <Bell size={16} />
+                <div>
+                  <strong>{adminNotice.title || 'Thông báo từ Admin'}:</strong>{' '}
+                  {adminNotice.message}
+                  {adminNotice.created_at ? (
+                    <span className="t-micro mono-num" style={{ marginLeft: 8, opacity: 0.8 }}>
+                      ({adminNotice.created_at.slice(11)})
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setAdminNotice(null)}
+                aria-label="Đóng thông báo từ Admin"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          ) : null}
+          {isWebClient && restrictedInfo?.restricted ? (
+            <div className="global-db-error-banner" role="alert" data-testid="dsk-client-restricted-banner">
+              <div className="inline-icon-text">
+                <Lock size={16} />
+                <div>
+                  <strong>Chế độ Chỉ đọc từ Admin:</strong>{' '}
+                  {restrictedInfo.reason || 'Admin đang tạm khóa thao tác ghi trên thiết bị này.'}
+                </div>
+              </div>
+            </div>
+          ) : null}
           {isWebClient && (status.kicked_message || !serverRunning) ? (
             <div className="global-db-error-banner" role="alert" data-testid="dsk-client-disconnected-banner">
               <div className="inline-icon-text">

@@ -1,6 +1,6 @@
-import { useEffect, useMemo } from 'react';
-import { AlertTriangle, X } from 'lucide-react';
-import type { AuditLogFilter, FoodSearchFilter } from '@food-mgmt/shared-sim';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { AlertTriangle, KeyRound, Shield, X } from 'lucide-react';
+import { verifyAdminPin, type AuditLogFilter, type FoodSearchFilter } from '@food-mgmt/shared-sim';
 import { detectAppRoleMode } from './domain/app-role-mode';
 import { useDesktopServer } from './state/useDesktopServer';
 import { WindowShell } from './components/WindowShell';
@@ -19,6 +19,7 @@ import { AlertsCenterScreen } from './screens/AlertsCenterScreen';
 import { AuditLogScreen } from './screens/AuditLogScreen';
 import { CatalogsScreen } from './screens/CatalogsScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
+import { AdminClientsScreen } from './screens/AdminClientsScreen';
 
 const EMPTY_INVENTORY_FILTER: FoodSearchFilter = {
   keyword: '',
@@ -43,10 +44,23 @@ export function App() {
   const roleMode = useMemo(() => detectAppRoleMode(), []);
   const ctrl = useDesktopServer();
   const allLots = ctrl.allLots;
+  const isAdminMode = roleMode === 'admin-console';
+  const [adminUnlocked, setAdminUnlocked] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('fefo_admin_unlocked_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [adminPinInput, setAdminPinInput] = useState('');
+  const [adminPinError, setAdminPinError] = useState<string | null>(null);
+  const [adminPinBusy, setAdminPinBusy] = useState(false);
 
   useEffect(() => {
     if (roleMode === 'web-client') {
       document.title = 'Kho Bếp Gia Đình — Desktop Client (TCP :9000)';
+    } else if (roleMode === 'admin-console') {
+      document.title = 'Maison FEFO — Admin Console (Quản trị Client TCP :9000)';
     } else if (roleMode === 'server-console') {
       document.title = 'Quản lý Thực phẩm Gia đình — Server Console (TCP :9000)';
     }
@@ -174,6 +188,105 @@ export function App() {
     />
   );
 
+  const handleAdminUnlock = async (e: FormEvent) => {
+    e.preventDefault();
+    const cleanPin = adminPinInput.trim();
+    if (!cleanPin) {
+      setAdminPinError('Vui lòng nhập mã PIN Admin.');
+      return;
+    }
+    setAdminPinBusy(true);
+    setAdminPinError(null);
+    try {
+      const res = await verifyAdminPin(cleanPin);
+      if (res.ok && res.data?.authenticated) {
+        try {
+          sessionStorage.setItem('fefo_admin_unlocked_v1', '1');
+        } catch {
+          // ignore storage errors
+        }
+        setAdminUnlocked(true);
+        setAdminPinInput('');
+        ctrl.navigateTo('DSK-08');
+        ctrl.pushToast('success', 'Đăng nhập Admin thành công');
+      } else {
+        setAdminPinError(res.error || 'Mã PIN Admin không chính xác.');
+      }
+    } finally {
+      setAdminPinBusy(false);
+    }
+  };
+
+  if (isAdminMode && !adminUnlocked) {
+    return (
+      <div className="admin-pin-gate" data-testid="dsk-admin-login-gate">
+        <form className="hairline-card admin-pin-card" onSubmit={(e) => void handleAdminUnlock(e)}>
+          <div className="admin-pin-crest">
+            <Shield size={26} />
+          </div>
+          <h1 className="t-screen-title">Đăng nhập Admin App (TCP :9000)</h1>
+          <p className="t-meta">
+            Ứng dụng quản trị gồm đầy đủ chức năng User cộng với giám sát Client,
+            phát PUSH cảnh báo và khóa/mở quyền ghi trên mạng LAN.
+          </p>
+          <label className="form-field">
+            <span>Mã PIN Quản trị viên (mặc định {ctrl.status.system_config.pairing_pin || '4829'})</span>
+            <div className="inline-icon-text" style={{ width: '100%' }}>
+              <KeyRound size={15} className="text-accent" />
+              <input
+                type="password"
+                inputMode="numeric"
+                value={adminPinInput}
+                onChange={(e) => setAdminPinInput(e.target.value)}
+                placeholder="Nhập mã PIN Admin..."
+                autoFocus
+                style={{ flex: 1 }}
+                data-testid="dsk-admin-pin-input"
+              />
+            </div>
+          </label>
+          {adminPinError ? (
+            <div className="inline-form-error" role="alert">
+              {adminPinError}
+            </div>
+          ) : null}
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={adminPinBusy}
+            data-testid="dsk-admin-pin-submit"
+          >
+            {adminPinBusy ? 'Đang xác thực qua TCP :9000...' : 'Mở khóa Admin App'}
+          </button>
+        </form>
+        <ToastBanner toasts={ctrl.toasts} onDismiss={ctrl.dismissToast} />
+      </div>
+    );
+  }
+
+  const handleKickClient = (clientId: string) => {
+    const target = ctrl.status.connected_clients.find((c) => c.client_id === clientId);
+    const deviceLabel = target?.device_name || clientId;
+    const upper = deviceLabel.toUpperCase();
+    const platformLabel =
+      upper.includes('.EXE') || upper.includes('PC APP')
+        ? 'App Máy tính (.EXE)'
+        : upper.includes('APK') ||
+            upper.includes('MOBILE') ||
+            upper.includes('ANDROID') ||
+            upper.includes('IPHONE') ||
+            upper.includes('IPAD') ||
+            clientId.startsWith('mob-')
+          ? 'Mobile Client (APK)'
+          : 'TCP Client';
+    ctrl.node.disconnectClient(clientId);
+    ctrl.pushToast(
+      'warning',
+      `Đã ngắt kết nối ${platformLabel}`,
+      `${deviceLabel}${target?.ip_address ? ` · IP: ${target.ip_address}` : ''} · ${clientId}`,
+    );
+  };
+
   if (isMinimizedOrExited) {
     return (
       <>
@@ -211,6 +324,18 @@ export function App() {
         onReconnectClient={() => {
           void ctrl.reconnectClient();
         }}
+        onAdminLogout={
+          isAdminMode
+            ? () => {
+                try {
+                  sessionStorage.removeItem('fefo_admin_unlocked_v1');
+                } catch {
+                  // ignore
+                }
+                setAdminUnlocked(false);
+              }
+            : undefined
+        }
         drawer={
           <FoodDetailDrawer
             open={ctrl.drawerItemId !== null}
@@ -291,28 +416,7 @@ export function App() {
               ctrl.node.clearPacketLogs();
               ctrl.pushToast('info', 'Đã xóa Packet Trace Console');
             }}
-            onKickClient={(clientId) => {
-              const target = ctrl.status.connected_clients.find((c) => c.client_id === clientId);
-              const deviceLabel = target?.device_name || clientId;
-              const upper = deviceLabel.toUpperCase();
-              const platformLabel =
-                upper.includes('.EXE') || upper.includes('PC APP')
-                  ? 'App Máy tính (.EXE)'
-                  : upper.includes('APK') ||
-                      upper.includes('MOBILE') ||
-                      upper.includes('ANDROID') ||
-                      upper.includes('IPHONE') ||
-                      upper.includes('IPAD') ||
-                      clientId.startsWith('mob-')
-                    ? 'Mobile Client (APK)'
-                    : 'Web Client';
-              ctrl.node.disconnectClient(clientId);
-              ctrl.pushToast(
-                'warning',
-                `Đã ngắt kết nối ${platformLabel}`,
-                `${deviceLabel}${target?.ip_address ? ` · IP: ${target.ip_address}` : ''} · ${clientId}`,
-              );
-            }}
+            onKickClient={handleKickClient}
             onSimulatePing={() => {
               void ctrl.simulateClientPing();
             }}
@@ -450,6 +554,13 @@ export function App() {
             onSetFaultMode={ctrl.setFaultMode}
             onCreateSnapshot={ctrl.createDatabaseSnapshot}
             onResetDemoData={ctrl.resetDemoDatabase}
+            onNotify={(kind, title, detail) => ctrl.pushToast(kind, title, detail)}
+          />
+        ) : null}
+        {ctrl.activeScreen === 'DSK-08' ? (
+          <AdminClientsScreen
+            status={ctrl.status}
+            onKickClient={handleKickClient}
             onNotify={(kind, title, detail) => ctrl.pushToast(kind, title, detail)}
           />
         ) : null}

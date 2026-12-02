@@ -6,6 +6,7 @@ import {
   getNativeBridgeWindow,
   getPythonApiBase,
   hasNativeBridge,
+  isAdminAppRole,
   isLivePythonServerOrigin,
   isRealBrowserEnvironment,
   isServerAppRole,
@@ -770,6 +771,81 @@ export class SimulatedServerNode {
         return;
       }
 
+      if (evt === 'admin_notice') {
+        const notice = parsedObj as {
+          id?: string;
+          title?: string;
+          message?: string;
+          severity?: string;
+          target_client_id?: string;
+          sender?: string;
+          created_at?: string;
+        };
+        const targetCid = String(notice.target_client_id || '').trim();
+        const isTarget = !targetCid || (this.activeSseClientId && targetCid === this.activeSseClientId);
+        if (isTarget && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('fefo:admin-notice', { detail: notice }));
+        }
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('fefo:admin-overview'));
+        }
+        this.appendPacketLog({
+          direction: 'SERVER->PUSH',
+          device: String(notice.sender || 'Admin App'),
+          action: 'PUSH:admin_notice',
+          status: 'PUSH',
+          latency_ms: 1,
+          payload_summary: `${notice.title || 'Thông báo Admin'}: ${notice.message || ''}`,
+          packet_type: 'PUSH',
+        });
+        this.notifyStatusSubscribers();
+        return;
+      }
+
+      if (evt === 'client_restriction_changed') {
+        const info = parsedObj as {
+          client_id?: string;
+          restricted?: boolean;
+          reason?: string;
+        };
+        const targetCid = String(info.client_id || '').trim();
+        const appliesToMe =
+          targetCid === '*' || (Boolean(this.activeSseClientId) && targetCid === this.activeSseClientId);
+        if (appliesToMe && typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('fefo:client-restriction', {
+              detail: {
+                restricted: Boolean(info.restricted),
+                reason: String(info.reason || ''),
+              },
+            }),
+          );
+        }
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('fefo:admin-overview'));
+        }
+        this.appendPacketLog({
+          direction: 'SERVER->PUSH',
+          device: 'Admin App',
+          action: info.restricted ? 'PUSH:client_restricted' : 'PUSH:client_unrestricted',
+          status: info.restricted ? 'ERROR' : 'PUSH',
+          latency_ms: 1,
+          payload_summary: info.restricted
+            ? `Admin khóa thao tác ghi đối với ${targetCid || 'Client'}`
+            : `Admin đã mở lại quyền ghi cho ${targetCid || 'Client'}`,
+          packet_type: 'PUSH',
+        });
+        this.notifyStatusSubscribers();
+        return;
+      }
+
+      if (evt === 'admin_state_changed') {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('fefo:admin-overview'));
+        }
+        return;
+      }
+
       if (evt === 'clients_changed') {
         const parsed = parsedObj as {
           action?: string;
@@ -779,6 +855,9 @@ export class SimulatedServerNode {
         };
         if (Array.isArray(parsed.connected_clients)) {
           this.applyLiveClientsList(parsed.connected_clients);
+        }
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('fefo:admin-overview'));
         }
         const isJoin = parsed.action === 'client_connected';
         const ipLabel = parsed.ip_address ? ` (${parsed.ip_address})` : '';
@@ -882,8 +961,10 @@ export class SimulatedServerNode {
       const pathname = typeof window !== 'undefined' ? (window.location?.pathname ?? '/') : '/';
       const appMode = String(win?.__FEFO_APP_MODE ?? '').trim().toLowerCase();
       const isServerRole = isServerAppRole();
+      const isAdminRole = !isServerRole && isAdminAppRole();
       const isMobileContext =
         !isServerRole &&
+        !isAdminRole &&
         (appMode === 'mobile' ||
           Boolean(win?.AndroidBridge) ||
           pathname.startsWith('/mobile'));
@@ -893,7 +974,11 @@ export class SimulatedServerNode {
       const queryDevice = params?.get('device')?.trim() || '';
       const injectedDeviceName = String(win?.__FEFO_DEVICE_NAME ?? '').trim();
       let deviceLabel = queryDevice || injectedDeviceName || 'Desktop Client (PC)';
-      let role: 'client' | 'server' = isServerRole ? 'server' : 'client';
+      let role: 'client' | 'server' | 'admin' = isAdminRole
+        ? 'admin'
+        : isServerRole
+          ? 'server'
+          : 'client';
       let prefix = 'web';
       if (isMobileContext) {
         prefix = 'mob';
@@ -905,6 +990,10 @@ export class SimulatedServerNode {
         else if (ua.includes('ipad')) deviceLabel = 'iPad (Mobile Client)';
         else if (ua.includes('android')) deviceLabel = 'Android (Mobile Client)';
         else deviceLabel = 'Mobile Client';
+      } else if (isAdminRole) {
+        prefix = 'adm';
+        role = 'admin';
+        deviceLabel = injectedDeviceName || 'FEFO-Admin (.EXE)';
       } else if (isServerRole) {
         prefix = 'srv';
         role = 'server';
@@ -937,18 +1026,48 @@ export class SimulatedServerNode {
           this.handlePythonPushEvent(eventName, payload);
         };
         this.nativePushRegistered = true;
+        const applyHelloBootstrap = (rawRes: unknown) => {
+          try {
+            const parsed = typeof rawRes === 'string' ? JSON.parse(rawRes) : rawRes;
+            const hello = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>).hello : null;
+            if (!hello || typeof hello !== 'object') return;
+            const h = hello as Record<string, unknown>;
+            if (typeof h.restricted === 'boolean' && h.restricted) {
+              window.dispatchEvent(
+                new CustomEvent('fefo:client-restriction', {
+                  detail: {
+                    restricted: true,
+                    reason: String(h.restricted_reason || ''),
+                  },
+                }),
+              );
+            }
+            if (Array.isArray(h.active_notices) && h.active_notices.length > 0 && role === 'client') {
+              const latest = h.active_notices[0] as Record<string, unknown>;
+              const targetCid = String(latest?.target_client_id || '').trim();
+              if (!targetCid || targetCid === cid) {
+                window.dispatchEvent(new CustomEvent('fefo:admin-notice', { detail: latest }));
+              }
+            }
+          } catch {
+            // ignore hello parse errors
+          }
+        };
         if (typeof win.pywebview?.api?.register_tcp_stream === 'function') {
           void Promise.resolve(
             win.pywebview.api.register_tcp_stream(cid, deviceLabel, role),
-          ).catch(() => {});
+          )
+            .then(applyHelloBootstrap)
+            .catch(() => {});
         } else if (typeof win.AndroidBridge?.registerTcpStream === 'function') {
           try {
-            win.AndroidBridge.registerTcpStream(cid, deviceLabel, role);
+            const androidHello = win.AndroidBridge.registerTcpStream(cid, deviceLabel, role);
+            applyHelloBootstrap(androidHello);
           } catch {
             // ignore
           }
         }
-        if (isServerRole && !this.statusPollTimer && typeof window !== 'undefined') {
+        if ((isServerRole || isAdminRole) && !this.statusPollTimer && typeof window !== 'undefined') {
           setTimeout(() => void this.refreshLiveStatusOnly(), 600);
           this.statusPollTimer = setInterval(() => {
             void this.refreshLiveStatusOnly();

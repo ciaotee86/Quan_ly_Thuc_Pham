@@ -218,7 +218,7 @@ class ClientSessionBroker:
             return dict(entry) if entry is not None else None
 
     def get_connected_clients(self) -> list[dict[str, Any]]:
-        """Return active non-server sessions (role == 'server' is excluded from client count)."""
+        """Return active managed client sessions (server & admin consoles excluded)."""
         with self._lock:
             return [
                 {
@@ -227,13 +227,20 @@ class ClientSessionBroker:
                     "ip_address": e["ip_address"],
                     "port": e["port"],
                     "src_endpoint": e["src_endpoint"],
+                    "role": e.get("role", "client"),
                     "connected_at": e["connected_at"],
                     "last_seen_at": e["last_seen_at"],
                     "status": e["status"],
                 }
                 for e in self._sessions.values()
-                if e.get("role", "client") != "server"
+                if e.get("role", "client") not in ("server", "admin")
             ]
+
+    def get_online_admin_count(self) -> int:
+        with self._lock:
+            return sum(
+                1 for e in self._sessions.values() if e.get("role", "client") == "admin"
+            )
 
     def find_device_by_ip(self, ip_address: str) -> str:
         with self._lock:
@@ -284,6 +291,7 @@ class ClientSessionBroker:
         data: dict[str, Any],
         *,
         target_role: str | None = None,
+        target_client_id: str | None = None,
         record_trace: bool = True,
     ) -> int:
         seq = self._next_push_seq()
@@ -296,12 +304,14 @@ class ClientSessionBroker:
         frame = encode_frame(PacketType.PUSH, seq, push_payload)
         raw_header = frame[:HEADER_SIZE]
         raw_body = frame[HEADER_SIZE:]
+        clean_target_cid = (target_client_id or "").strip()
 
         with self._lock:
             targets = [
                 (key, e["sock"], e["send_lock"], e["ip_address"], e["port"], e["device_name"])
                 for key, e in self._sessions.items()
-                if target_role is None or e.get("role", "client") == target_role
+                if (target_role is None or e.get("role", "client") == target_role)
+                and (not clean_target_cid or e.get("client_id") == clean_target_cid)
             ]
 
         delivered = 0
@@ -506,6 +516,20 @@ def _summarize_action_trace(
         return "Điều khiển Runtime Server (Listener/DB/Fault)"
     if action == "DISCONNECT_CLIENT":
         return f"Ngắt phiên kết nối client_id={payload.get('client_id', '?')}"
+    if action == "ADMIN_VERIFY_PIN":
+        return "Admin xác thực mã PIN quản trị"
+    if action == "ADMIN_OVERVIEW":
+        cnt = len(result.get("clients", [])) if isinstance(result, dict) else 0
+        return f"Admin tải tổng quan Client -> {cnt} thiết bị online"
+    if action == "ADMIN_WARN":
+        target = payload.get("target_client_id") or "Tất cả Client"
+        return f"Admin phát PUSH cảnh báo tới {target}"
+    if action == "ADMIN_RESTRICT_CLIENT":
+        cid = payload.get("client_id", "?")
+        state = "KHÓA GHI (Chỉ đọc)" if payload.get("restricted", True) else "MỞ KHÓA GHI"
+        return f"Admin đổi quyền client_id={cid} -> {state}"
+    if action == "ADMIN_CLEAR_NOTICES":
+        return "Admin xóa lịch sử thông báo cảnh báo"
     if action == "AI_SCAN":
         if isinstance(result, dict) and result.get("recognized"):
             fields = result.get("suggested_fields") or {}
@@ -1118,6 +1142,215 @@ def _handle_disconnect_client(services: Any, query: dict[str, Any], payload: dic
     return 200, {"ok": True, "client_id": cid, "disconnected": removed is not None}
 
 
+_ADMIN_LOCK = threading.Lock()
+_ADMIN_NOTICES: deque[dict[str, Any]] = deque(maxlen=50)
+_RESTRICTED_CLIENTS: dict[str, dict[str, Any]] = {}
+
+
+def _get_admin_restriction_info(client_id: str) -> dict[str, Any] | None:
+    clean = client_id.strip()
+    with _ADMIN_LOCK:
+        if clean and clean in _RESTRICTED_CLIENTS:
+            return dict(_RESTRICTED_CLIENTS[clean])
+        if "*" in _RESTRICTED_CLIENTS:
+            return dict(_RESTRICTED_CLIENTS["*"])
+    return None
+
+
+def _get_recent_admin_notices(limit: int = 30) -> list[dict[str, Any]]:
+    with _ADMIN_LOCK:
+        return list(_ADMIN_NOTICES)[:limit]
+
+
+def _check_client_restricted(
+    canonical_action: str,
+    req_headers: dict[str, str],
+) -> tuple[int, dict[str, Any]] | None:
+    if canonical_action not in _MUTATION_ACTIONS:
+        return None
+    role = str(req_headers.get("x-client-role", "client")).strip().lower()
+    if role in ("admin", "server"):
+        return None
+    cid = str(req_headers.get("x-client-id", "")).strip()
+    info = _get_admin_restriction_info(cid)
+    if not info:
+        return None
+    reason = str(info.get("reason") or "Admin đang tạm khóa quyền ghi (chế độ chỉ đọc).")
+    return (
+        403,
+        {
+            "error": f"Thao tác ghi bị tạm khóa bởi Admin: {reason}",
+            "code": "ADMIN_RESTRICTED",
+            "reason": reason,
+        },
+    )
+
+
+def _handle_admin_verify_pin(
+    services: Any,
+    query: dict[str, Any],
+    payload: dict[str, Any],
+    req_headers: dict[str, str],
+) -> tuple[int, Any]:
+    submitted = str(payload.get("pin", "")).strip()
+    expected = _read_pairing_pin() or "4829"
+    if not submitted or submitted != expected:
+        return (
+            401,
+            {
+                "ok": False,
+                "authenticated": False,
+                "error": "Mã PIN Admin không chính xác (mặc định là mã PIN hệ thống).",
+                "code": "INVALID_ADMIN_PIN",
+            },
+        )
+    return 200, {
+        "ok": True,
+        "authenticated": True,
+        "role": "admin",
+        "message": "Xác thực Admin App thành công.",
+    }
+
+
+def _handle_admin_overview(
+    services: Any,
+    query: dict[str, Any],
+    payload: dict[str, Any],
+    req_headers: dict[str, str],
+) -> tuple[int, Any]:
+    net_info = _get_network_info()
+    clients = SESSION_BROKER.get_connected_clients()
+    with _ADMIN_LOCK:
+        restrictions = {cid: dict(info) for cid, info in _RESTRICTED_CLIENTS.items()}
+        notices = list(_ADMIN_NOTICES)
+    global_rest = restrictions.get("*")
+    enriched_clients = []
+    for c in clients:
+        cid = str(c.get("client_id", ""))
+        r_info = restrictions.get(cid) or global_rest
+        enriched_clients.append(
+            {
+                **c,
+                "restricted": bool(r_info),
+                "restricted_reason": str(r_info.get("reason", "")) if r_info else "",
+                "write_locked": bool(r_info),
+            }
+        )
+    return 200, {
+        "ok": True,
+        "clients": enriched_clients,
+        "restricted_clients": restrictions,
+        "global_write_locked": bool(global_rest),
+        "notices": notices,
+        "online_admins": SESSION_BROKER.get_online_admin_count(),
+        "runtime_control": _get_runtime_state(),
+        "pairing_pin": _read_pairing_pin(),
+        "lan_ip": net_info["lan_ip"],
+        "wifi_ssid": net_info["wifi_ssid"],
+        "tcp_port": _ACTIVE_TCP_PORT,
+        "udp_port": _ACTIVE_UDP_PORT,
+        "recent_traces": _get_recent_traces(40),
+    }
+
+
+def _handle_admin_warn(
+    services: Any,
+    query: dict[str, Any],
+    payload: dict[str, Any],
+    req_headers: dict[str, str],
+) -> tuple[int, Any]:
+    message = str(payload.get("message", "")).strip()
+    if not message:
+        raise ProtocolRequestError("Nội dung cảnh báo Admin không được để trống.")
+    title = str(payload.get("title", "Cảnh báo từ Quản trị viên")).strip() or "Cảnh báo từ Quản trị viên"
+    severity = str(payload.get("severity", "warning")).strip().lower()
+    if severity not in ("info", "warning", "critical"):
+        severity = "warning"
+    target_client_id = str(payload.get("target_client_id", "")).strip()
+    sender = str(payload.get("sender", "FEFO-Admin")).strip() or "FEFO-Admin"
+    notice = {
+        "id": f"adm-{uuid.uuid4().hex[:8]}",
+        "title": title,
+        "message": message,
+        "severity": severity,
+        "target_client_id": target_client_id,
+        "sender": sender,
+        "created_at": _local_timestamp(),
+        "timestamp": _utc_timestamp(),
+    }
+    with _ADMIN_LOCK:
+        _ADMIN_NOTICES.appendleft(notice)
+    delivered = SESSION_BROKER.broadcast_push(
+        "admin_notice",
+        notice,
+        target_client_id=target_client_id or None,
+    )
+    SESSION_BROKER.broadcast_push(
+        "admin_state_changed",
+        {"action": "admin_notice_sent", "notice": notice, "timestamp": _utc_timestamp()},
+    )
+    return 200, {"ok": True, "notice": notice, "delivered": delivered}
+
+
+def _handle_admin_restrict_client(
+    services: Any,
+    query: dict[str, Any],
+    payload: dict[str, Any],
+    req_headers: dict[str, str],
+) -> tuple[int, Any]:
+    cid = str(payload.get("client_id", "")).strip()
+    if not cid:
+        raise ProtocolRequestError("Thiếu trường client_id cần phân quyền.")
+    restricted = bool(payload.get("restricted", True))
+    reason = str(payload.get("reason", "Admin tạm khóa quyền ghi (chế độ chỉ đọc).")).strip()
+    if restricted and not reason:
+        reason = "Admin tạm khóa quyền ghi (chế độ chỉ đọc)."
+    updated_at = _local_timestamp()
+    with _ADMIN_LOCK:
+        if restricted:
+            _RESTRICTED_CLIENTS[cid] = {
+                "client_id": cid,
+                "restricted": True,
+                "reason": reason,
+                "updated_at": updated_at,
+            }
+        else:
+            _RESTRICTED_CLIENTS.pop(cid, None)
+    event_data = {
+        "client_id": cid,
+        "restricted": restricted,
+        "reason": reason if restricted else "",
+        "updated_at": updated_at,
+        "timestamp": _utc_timestamp(),
+    }
+    SESSION_BROKER.broadcast_push(
+        "client_restriction_changed",
+        event_data,
+        target_client_id=None if cid == "*" else cid,
+    )
+    SESSION_BROKER.broadcast_push(
+        "admin_state_changed",
+        {"action": "client_restriction_changed", **event_data},
+    )
+    return 200, {"ok": True, **event_data}
+
+
+def _handle_admin_clear_notices(
+    services: Any,
+    query: dict[str, Any],
+    payload: dict[str, Any],
+    req_headers: dict[str, str],
+) -> tuple[int, Any]:
+    with _ADMIN_LOCK:
+        cleared = len(_ADMIN_NOTICES)
+        _ADMIN_NOTICES.clear()
+    SESSION_BROKER.broadcast_push(
+        "admin_state_changed",
+        {"action": "admin_notices_cleared", "cleared": cleared, "timestamp": _utc_timestamp()},
+    )
+    return 200, {"ok": True, "cleared": cleared}
+
+
 def _handle_ai_scan(services: Any, query: dict[str, Any], payload: dict[str, Any], req_headers: dict[str, str]) -> tuple[int, Any]:
     fn = _find_service(services, ("scan_food_image",))
     image_b64 = str(payload.get("image_base64") or "").strip()
@@ -1196,6 +1429,11 @@ _ACTION_HANDLERS: dict[
     ),
     "RUNTIME_CONTROL": _handle_runtime_control,
     "DISCONNECT_CLIENT": _handle_disconnect_client,
+    "ADMIN_VERIFY_PIN": _handle_admin_verify_pin,
+    "ADMIN_OVERVIEW": _handle_admin_overview,
+    "ADMIN_WARN": _handle_admin_warn,
+    "ADMIN_RESTRICT_CLIENT": _handle_admin_restrict_client,
+    "ADMIN_CLEAR_NOTICES": _handle_admin_clear_notices,
     "CREATE_SNAPSHOT": _make_mutation_handler(("create_snapshot",), event_action=None),
     "QUICK_RESET": _make_mutation_handler(("quick_reset",), event_action="system_reset"),
     "AI_SCAN": _handle_ai_scan,
@@ -1227,8 +1465,13 @@ def _dispatch(
     if handler is None:
         return 404, {"error": f"Không hỗ trợ lệnh TCP '{canonical}'.", "action": canonical}
 
+    headers_dict = dict(req_headers or {})
+    restricted_hit = _check_client_restricted(canonical, headers_dict)
+    if restricted_hit is not None:
+        return restricted_hit
+
     services = _load_core_services()
-    return handler(services, eff_query, eff_payload, dict(req_headers or {}))
+    return handler(services, eff_query, eff_payload, headers_dict)
 
 
 def _wrap_wire_response(status_code: int, result: Any) -> dict[str, Any]:
@@ -1399,7 +1642,20 @@ def _handle_tcp_client(client_sock: socket.socket, client_address: tuple[str, in
                         send_lock=send_lock,
                     )
                     identity_changed = bool(session.pop("_identity_changed", False))
-                    if session.get("role") != "server" and (not announced_connect or identity_changed):
+                    if session.get("role") == "admin":
+                        if not announced_connect or identity_changed:
+                            announced_connect = True
+                            SESSION_BROKER.broadcast_push(
+                                "admin_state_changed",
+                                {
+                                    "action": "admin_connected",
+                                    "client_id": session["client_id"],
+                                    "device_name": session["device_name"],
+                                    "online_admins": SESSION_BROKER.get_online_admin_count(),
+                                    "timestamp": _utc_timestamp(),
+                                },
+                            )
+                    elif session.get("role") != "server" and (not announced_connect or identity_changed):
                         action_kind = "client_updated" if announced_connect else "client_connected"
                         announced_connect = True
                         SESSION_BROKER.broadcast_push(
@@ -1433,6 +1689,11 @@ def _handle_tcp_client(client_sock: socket.socket, client_address: tuple[str, in
                         services = _load_core_services()
                         ver_fn = getattr(services, "get_data_version", None)
                         data_ver = int(ver_fn()) if callable(ver_fn) else 0
+                        r_info = (
+                            None
+                            if session["role"] in ("admin", "server")
+                            else _get_admin_restriction_info(session["client_id"])
+                        )
                         hello_data: dict[str, Any] = {
                             "ok": True,
                             "request_id": request_id,
@@ -1440,6 +1701,9 @@ def _handle_tcp_client(client_sock: socket.socket, client_address: tuple[str, in
                             "device_name": session["device_name"],
                             "role": session["role"],
                             "data_version": data_ver,
+                            "restricted": bool(r_info),
+                            "restricted_reason": str(r_info.get("reason", "")) if r_info else "",
+                            "active_notices": _get_recent_admin_notices(10),
                             **_build_status_enrichment(),
                         }
                         status_code, raw_result = 200, hello_data
@@ -1479,9 +1743,9 @@ def _handle_tcp_client(client_sock: socket.socket, client_address: tuple[str, in
                 and isinstance(raw_result, dict)
                 and raw_result.get("unchanged") is True
             )
-            is_bg_status = canonical_action == "GET_STATUS"
+            is_bg_status = canonical_action in ("GET_STATUS", "ADMIN_OVERVIEW")
             is_server_full_sync_poll = (
-                client_role == "server" and canonical_action == "GET_SYNC_STATE"
+                client_role in ("server", "admin") and canonical_action == "GET_SYNC_STATE"
             )
             skip_trace = (
                 status_code < 400
@@ -1537,7 +1801,7 @@ def _handle_tcp_client(client_sock: socket.socket, client_address: tuple[str, in
             client_sock.close()
         except OSError:
             pass
-        if removed is not None and removed.get("role", "client") != "server":
+        if removed is not None and removed.get("role", "client") not in ("server", "admin"):
             SESSION_BROKER.broadcast_push(
                 "clients_changed",
                 {
