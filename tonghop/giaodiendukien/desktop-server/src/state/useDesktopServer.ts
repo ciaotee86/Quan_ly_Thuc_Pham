@@ -44,7 +44,8 @@ export type DesktopScreenId =
   | 'DSK-04'
   | 'DSK-05'
   | 'DSK-06'
-  | 'DSK-07';
+  | 'DSK-07'
+  | 'DSK-08';
 
 export type CatalogTabId = 'categories' | 'units' | 'locations' | 'recipes';
 export type AlertsTabId = 'expiry' | 'stock';

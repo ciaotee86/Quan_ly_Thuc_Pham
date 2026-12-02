@@ -78,6 +78,174 @@ export interface AiRecipeSuggestionResponse {
   error_message?: string;
 }
 
+export type AdminNoticeSeverity = 'info' | 'warning' | 'urgent';
+
+export interface AdminNotice {
+  id: string;
+  severity: AdminNoticeSeverity;
+  target_client_id: string;
+  target_device_name: string;
+  title: string;
+  message: string;
+  sender: string;
+  timestamp: string;
+}
+
+export interface AdminManagedClient {
+  client_id: string;
+  device_name: string;
+  ip_address: string;
+  connected_at: string;
+  last_seen_at: string;
+  status: 'Connected' | 'Disconnected';
+  restricted?: boolean;
+  restricted_reason?: string;
+  warning_count?: number;
+}
+
+export interface AdminOverviewResponse {
+  ok: boolean;
+  connected_clients: AdminManagedClient[];
+  restricted_clients: Array<{
+    client_id: string;
+    device_name?: string;
+    reason?: string;
+    at?: string;
+  }>;
+  notices: AdminNotice[];
+  active_warnings_count: number;
+  restricted_count: number;
+  server_time: string;
+}
+
+export interface ClientRestrictionState {
+  restricted: boolean;
+  reason: string;
+}
+
+export function dispatchAdminNoticeEvent(notice: AdminNotice): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<AdminNotice>('fefo:admin-notice', { detail: notice }));
+}
+
+export function onAdminNoticeEvent(handler: (notice: AdminNotice) => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const listener = (ev: Event) => {
+    const custom = ev as CustomEvent<AdminNotice>;
+    if (custom.detail) handler(custom.detail);
+  };
+  window.addEventListener('fefo:admin-notice', listener);
+  return () => window.removeEventListener('fefo:admin-notice', listener);
+}
+
+export function dispatchClientRestrictionEvent(state: ClientRestrictionState): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent<ClientRestrictionState>('fefo:client-restriction', { detail: state }),
+  );
+}
+
+export function onClientRestrictionEvent(
+  handler: (state: ClientRestrictionState) => void,
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const listener = (ev: Event) => {
+    const custom = ev as CustomEvent<ClientRestrictionState>;
+    if (custom.detail) handler(custom.detail);
+  };
+  window.addEventListener('fefo:client-restriction', listener);
+  return () => window.removeEventListener('fefo:client-restriction', listener);
+}
+
+export function dispatchAdminOverviewEvent(overview: AdminOverviewResponse): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent<AdminOverviewResponse>('fefo:admin-overview', { detail: overview }),
+  );
+}
+
+export function onAdminOverviewEvent(
+  handler: (overview: AdminOverviewResponse) => void,
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const listener = (ev: Event) => {
+    const custom = ev as CustomEvent<AdminOverviewResponse>;
+    if (custom.detail) handler(custom.detail);
+  };
+  window.addEventListener('fefo:admin-overview', listener);
+  return () => window.removeEventListener('fefo:admin-overview', listener);
+}
+
+export async function fetchAdminOverview(): Promise<AdminOverviewResponse | null> {
+  const res = await pythonApiRequest<AdminOverviewResponse>('GET', '/api/admin/overview');
+  return res.ok && res.data ? res.data : null;
+}
+
+export async function sendAdminWarning(payload: {
+  target_client_id: string;
+  severity: AdminNoticeSeverity;
+  title?: string;
+  message: string;
+  sender?: string;
+}): Promise<{
+  ok: boolean;
+  delivered_count?: number;
+  notice?: AdminNotice;
+  overview?: AdminOverviewResponse;
+  error?: string;
+}> {
+  const res = await pythonApiRequest<{
+    ok: boolean;
+    delivered_count?: number;
+    notice?: AdminNotice;
+    overview?: AdminOverviewResponse;
+    error?: string;
+  }>('POST', '/api/admin/warn', payload);
+  if (!res.ok || !res.data) {
+    return { ok: false, error: res.error || 'Không gửi được cảnh báo.' };
+  }
+  return res.data;
+}
+
+export async function restrictClientByAdmin(
+  clientId: string,
+  restricted: boolean,
+  reason = '',
+): Promise<{
+  ok: boolean;
+  overview?: AdminOverviewResponse;
+  error?: string;
+}> {
+  const res = await pythonApiRequest<{
+    ok: boolean;
+    overview?: AdminOverviewResponse;
+    error?: string;
+  }>('POST', '/api/admin/restrict-client', {
+    client_id: clientId,
+    restricted,
+    reason,
+  });
+  if (!res.ok || !res.data) {
+    return { ok: false, error: res.error || 'Không cập nhật được trạng thái hạn chế Client.' };
+  }
+  return res.data;
+}
+
+export async function verifyAdminPin(pin: string): Promise<{ ok: boolean; error?: string }> {
+  const res = await pythonApiRequest<{ ok: boolean; error?: string }>('POST', '/api/admin/verify-pin', {
+    pin,
+  });
+  if (!res.ok) {
+    return { ok: false, error: res.error || 'Mã PIN quản trị chưa đúng.' };
+  }
+  return { ok: Boolean(res.data?.ok), error: res.data?.error };
+}
+
+export async function clearAdminNotices(): Promise<AdminOverviewResponse | null> {
+  const res = await pythonApiRequest<AdminOverviewResponse>('POST', '/api/admin/clear-notices', {});
+  return res.ok && res.data ? res.data : null;
+}
+
 export async function requestAiRecipeSuggestions(
   focusFoodName = '',
   systemDate?: string,
@@ -188,10 +356,14 @@ export async function pythonApiRequest<T = Record<string, unknown>>(
   const started = Date.now();
   try {
     const pathname = typeof window !== 'undefined' ? (window.location?.pathname ?? '/') : '/';
-    const isServerRole = pathname.startsWith('/server') || pathname.startsWith('/admin');
+    const searchParams =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location?.search ?? '') : null;
+    const qMode = searchParams?.get('mode');
+    const isAdminRole = pathname.startsWith('/admin') || qMode === 'admin';
+    const isServerRole = pathname.startsWith('/server') || qMode === 'server';
     const headers: Record<string, string> = {
       Accept: 'application/json',
-      'X-Client-Role': isServerRole ? 'server' : 'client',
+      'X-Client-Role': isAdminRole ? 'admin' : isServerRole ? 'server' : 'client',
       ...(activePythonClientId ? { 'X-Client-Id': activePythonClientId } : {}),
       ...extraHeaders,
     };

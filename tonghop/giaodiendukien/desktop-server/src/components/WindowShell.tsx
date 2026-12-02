@@ -9,6 +9,7 @@ import {
   FolderCog,
   History,
   LayoutDashboard,
+  LogOut,
   Menu,
   Minus,
   Monitor,
@@ -19,11 +20,20 @@ import {
   RotateCcw,
   Server,
   Settings,
+  Shield,
+  ShieldAlert,
   Smartphone,
   Users,
   PanelBottomClose,
+  X,
 } from 'lucide-react';
-import type { ServerStatusSnapshot } from '@food-mgmt/shared-sim';
+import {
+  onAdminNoticeEvent,
+  onClientRestrictionEvent,
+  type AdminNotice,
+  type ClientRestrictionState,
+  type ServerStatusSnapshot,
+} from '@food-mgmt/shared-sim';
 import type { AppRoleMode } from '../domain/app-role-mode';
 import { isLivePythonRuntime } from '../domain/app-role-mode';
 import type { DesktopScreenId } from '../state/useDesktopServer';
@@ -45,6 +55,7 @@ interface WindowShellProps {
   onToggleTrayPopover: () => void;
   onRecoverDb: () => void;
   onReconnectClient?: () => void;
+  onAdminLogout?: () => void;
   drawer?: ReactNode;
   children: ReactNode;
 }
@@ -75,6 +86,17 @@ const WEB_CLIENT_NAV_ITEMS: NavItemDef[] = [
   { id: 'DSK-06', label: 'Danh mục & Công thức', group: 'admin', icon: FolderCog },
 ];
 
+const ADMIN_CONSOLE_NAV_ITEMS: NavItemDef[] = [
+  { id: 'DSK-01', label: 'Tổng quan Kho bếp', group: 'main', icon: LayoutDashboard },
+  { id: 'DSK-02', label: 'Đề xuất FEFO & Món', group: 'main', icon: Flame },
+  { id: 'DSK-03', label: 'Kho thực phẩm', group: 'main', icon: Package },
+  { id: 'DSK-04', label: 'Cảnh báo & Đi chợ', group: 'main', icon: Bell },
+  { id: 'DSK-05', label: 'Nhật ký kho', group: 'main', icon: History },
+  { id: 'DSK-06', label: 'Danh mục & Công thức', group: 'main', icon: FolderCog },
+  { id: 'DSK-08', label: 'Quản trị User & Cảnh báo', group: 'admin', icon: Shield },
+  { id: 'DSK-07', label: 'Cài đặt hệ thống', group: 'admin', icon: Settings },
+];
+
 const SERVER_CONSOLE_NAV_ITEMS: NavItemDef[] = [
   { id: 'DSK-01', label: 'Giám sát Server & Clients', group: 'main', icon: Server },
   { id: 'DSK-05', label: 'Nhật ký Giao dịch (Audit)', group: 'main', icon: History },
@@ -97,12 +119,29 @@ export function WindowShell({
   onToggleTrayPopover,
   onRecoverDb,
   onReconnectClient,
+  onAdminLogout,
   drawer,
   children,
 }: WindowShellProps) {
   const isWebClient = roleMode === 'web-client';
+  const isAdminConsole = roleMode === 'admin-console';
   const isServerConsole = roleMode === 'server-console';
   const isLivePort8080 = isLivePythonRuntime();
+  const [adminNotice, setAdminNotice] = useState<AdminNotice | null>(null);
+  const [restrictionState, setRestrictionState] = useState<ClientRestrictionState>({
+    restricted: false,
+    reason: '',
+  });
+
+  useEffect(() => {
+    if (!isWebClient) return;
+    const offNotice = onAdminNoticeEvent((notice) => setAdminNotice(notice));
+    const offRestrict = onClientRestrictionEvent((st) => setRestrictionState(st));
+    return () => {
+      offNotice();
+      offRestrict();
+    };
+  }, [isWebClient]);
   const isCloudHttps =
     typeof window !== 'undefined' && window.location?.protocol === 'https:';
   const isEmbeddedDesktopApp =
@@ -158,9 +197,11 @@ export function WindowShell({
 
   const navSource = isWebClient
     ? WEB_CLIENT_NAV_ITEMS
-    : isServerConsole
-      ? SERVER_CONSOLE_NAV_ITEMS
-      : COMBINED_NAV_ITEMS;
+    : isAdminConsole
+      ? ADMIN_CONSOLE_NAV_ITEMS
+      : isServerConsole
+        ? SERVER_CONSOLE_NAV_ITEMS
+        : COMBINED_NAV_ITEMS;
   const mainNav = navSource.filter((i) => i.group === 'main');
   const adminNav = navSource.filter((i) => i.group === 'admin');
 
@@ -185,25 +226,35 @@ export function WindowShell({
               <span className="wb-app-name">
                 {isWebClient
                   ? 'Maison FEFO — Kho Bếp Gia Đình'
-                  : isServerConsole
-                    ? 'Maison FEFO — Quản trị Máy chủ'
-                    : 'Maison FEFO — Quản lý Thực phẩm'}
+                  : isAdminConsole
+                    ? 'Maison FEFO — Cổng Quản trị Admin'
+                    : isServerConsole
+                      ? 'Maison FEFO — Quản trị Máy chủ'
+                      : 'Maison FEFO — Quản lý Thực phẩm'}
               </span>
               <span className="wb-app-tagline">
-                {isServerConsole ? 'Culinary Cloud & Network Console' : 'Tinh hoa Quản trị Kho Bếp'}
+                {isAdminConsole
+                  ? 'Quản trị User · Cảnh báo & Kho Bếp'
+                  : isServerConsole
+                    ? 'Culinary Cloud & Network Console'
+                    : 'Tinh hoa Quản trị Kho Bếp'}
               </span>
             </div>
           </div>
           <span className="wb-prototype-pill" data-testid="dsk-prototype-badge">
-            {isCloudHttps
-              ? isWebClient
-                ? 'Cloud Gia đình · Render + Turso'
-                : 'Render Cloud (HTTPS) • Turso Cloud SQLite'
-              : isWebClient
-                ? `Kết nối LAN · ${status.system_config.server_ip}:${status.system_config.server_port}`
-                : status.server_version.includes('python-sqlite')
-                  ? `TCP Socket (Port ${status.system_config.server_port}) • SQLite 3NF`
-                  : 'Client–Server • CSDL SQLite 3NF Schema'}
+            {isAdminConsole
+              ? isCloudHttps
+                ? 'ADMIN · Render + Turso'
+                : `ADMIN · LAN :${status.system_config.server_port}`
+              : isCloudHttps
+                ? isWebClient
+                  ? 'Cloud Gia đình · Render + Turso'
+                  : 'Render Cloud (HTTPS) • Turso Cloud SQLite'
+                : isWebClient
+                  ? `Kết nối LAN · ${status.system_config.server_ip}:${status.system_config.server_port}`
+                  : status.server_version.includes('python-sqlite')
+                    ? `TCP Socket (Port ${status.system_config.server_port}) • SQLite 3NF`
+                    : 'Client–Server • CSDL SQLite 3NF Schema'}
           </span>
         </div>
 
@@ -233,17 +284,28 @@ export function WindowShell({
                 </span>
               </button>
               {!isEmbeddedDesktopApp ? (
-                <a
-                  href="/mobile/"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="wb-chrome-icon-btn"
-                  style={{ width: 'auto', padding: '0 8px', gap: 5, fontSize: 11, textDecoration: 'none', whiteSpace: 'nowrap' }}
-                  title="Mở bản Mobile Client"
-                >
-                  <Smartphone size={13} />
-                  <span>Mobile</span>
-                </a>
+                <>
+                  <a
+                    href="/admin"
+                    className="wb-chrome-icon-btn"
+                    style={{ width: 'auto', padding: '0 8px', gap: 5, fontSize: 11, textDecoration: 'none', whiteSpace: 'nowrap' }}
+                    title="Mở Cổng Quản trị Admin"
+                  >
+                    <Shield size={13} />
+                    <span>Admin</span>
+                  </a>
+                  <a
+                    href="/mobile/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="wb-chrome-icon-btn"
+                    style={{ width: 'auto', padding: '0 8px', gap: 5, fontSize: 11, textDecoration: 'none', whiteSpace: 'nowrap' }}
+                    title="Mở bản Mobile Client"
+                  >
+                    <Smartphone size={13} />
+                    <span>Mobile</span>
+                  </a>
+                </>
               ) : null}
             </>
           ) : (
@@ -251,8 +313,8 @@ export function WindowShell({
               <button
                 type="button"
                 className={`wb-listener-pill ${serverRunning ? 'is-running' : 'is-stopped'}`}
-                onClick={() => onNavigate('DSK-01')}
-                title="Đi tới bảng giám sát Server Listener"
+                onClick={() => onNavigate(isAdminConsole ? 'DSK-08' : 'DSK-01')}
+                title={isAdminConsole ? 'Đi tới Quản trị User & Cảnh báo' : 'Đi tới bảng giám sát Server Listener'}
                 data-testid="dsk-listener-pill"
               >
                 <span className={`status-dot ${serverRunning ? 'dot-live' : 'dot-stopped'}`} />
@@ -265,8 +327,33 @@ export function WindowShell({
                 </span>
               </button>
 
+              {isAdminConsole && onAdminLogout ? (
+                <button
+                  type="button"
+                  className="wb-chrome-icon-btn"
+                  style={{ width: 'auto', padding: '0 9px', gap: 5, fontSize: 11, whiteSpace: 'nowrap' }}
+                  onClick={onAdminLogout}
+                  title="Đăng xuất phiên Quản trị viên"
+                  data-testid="dsk-admin-logout-btn"
+                >
+                  <LogOut size={13} />
+                  <span>Đăng xuất Admin</span>
+                </button>
+              ) : null}
+
               {isServerConsole && !isEmbeddedDesktopApp ? (
                 <>
+                  <a
+                    href="/admin"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="wb-chrome-icon-btn"
+                    style={{ width: 'auto', padding: '0 8px', gap: 5, fontSize: 11, textDecoration: 'none', whiteSpace: 'nowrap' }}
+                    title="Mở Cổng Quản trị Admin"
+                  >
+                    <Shield size={13} />
+                    <span>Admin</span>
+                  </a>
                   <a
                     href="/"
                     target="_blank"
@@ -478,7 +565,11 @@ export function WindowShell({
               <div className="sidebar-crest-text">
                 <span className="sidebar-crest-title">Maison FEFO</span>
                 <span className="sidebar-crest-sub">
-                  {isServerConsole ? 'Trung tâm Điều phối' : 'Bếp Gia Đình Thông Minh'}
+                  {isAdminConsole
+                    ? 'Quản trị viên (Admin)'
+                    : isServerConsole
+                      ? 'Trung tâm Điều phối'
+                      : 'Bếp Gia Đình Thông Minh'}
                 </span>
               </div>
             ) : null}
@@ -516,7 +607,9 @@ export function WindowShell({
             <>
               <div className="sidebar-group-heading">
                 {!sidebarCollapsed ? (
-                  <span>{isWebClient ? 'Danh mục' : 'Quản trị'}</span>
+                  <span>
+                    {isWebClient ? 'Danh mục' : isAdminConsole ? 'Đặc quyền Admin' : 'Quản trị'}
+                  </span>
                 ) : (
                   <span aria-hidden="true">•••</span>
                 )}
@@ -537,6 +630,11 @@ export function WindowShell({
                     >
                       <Icon size={18} className="nav-icon" />
                       {!sidebarCollapsed ? <span className="nav-label">{item.label}</span> : null}
+                      {item.id === 'DSK-08' && activeClients > 0 ? (
+                        <span className="nav-alert-badge mono-num" style={{ background: '#C99F49', color: '#132220' }}>
+                          {activeClients}
+                        </span>
+                      ) : null}
                     </button>
                   );
                 })}
@@ -550,6 +648,22 @@ export function WindowShell({
                 {!sidebarCollapsed ? <span>Mở Ứng dụng Client</span> : <span aria-hidden="true">•••</span>}
               </div>
               <div className="sidebar-section">
+                <a
+                  href="/admin"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="sidebar-nav-btn"
+                  style={{ textDecoration: 'none' }}
+                  title="Mở Cổng Quản trị Admin (Quản lý User & Cảnh báo)"
+                >
+                  <Shield size={18} className="nav-icon" />
+                  {!sidebarCollapsed ? (
+                    <span className="nav-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <span>Cổng Admin</span>
+                      <ExternalLink size={12} />
+                    </span>
+                  ) : null}
+                </a>
                 <a
                   href="/"
                   target="_blank"
@@ -622,6 +736,47 @@ export function WindowShell({
         </nav>
 
         <main className="wb-workspace">
+          {isWebClient && adminNotice ? (
+            <div
+              className={`admin-warning-banner is-${adminNotice.severity}`}
+              role="alert"
+              data-testid="dsk-admin-notice-banner"
+            >
+              <div className="inline-icon-text" style={{ alignItems: 'flex-start' }}>
+                <ShieldAlert size={17} style={{ marginTop: 1, flexShrink: 0 }} />
+                <div>
+                  <strong>{adminNotice.title}:</strong> {adminNotice.message}
+                  <div className="t-micro" style={{ color: 'inherit', opacity: 0.82, marginTop: 2 }}>
+                    {adminNotice.sender} · {adminNotice.timestamp}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setAdminNotice(null)}
+                title="Đóng thông báo"
+              >
+                <X size={13} />
+                <span>Đã hiểu</span>
+              </button>
+            </div>
+          ) : null}
+          {isWebClient && restrictionState.restricted ? (
+            <div
+              className="admin-warning-banner is-urgent"
+              role="status"
+              data-testid="dsk-admin-restricted-banner"
+            >
+              <div className="inline-icon-text">
+                <ShieldAlert size={16} />
+                <div>
+                  <strong>Chế độ Chỉ xem (Admin đang hạn chế quyền ghi):</strong>{' '}
+                  {restrictionState.reason || 'Các thao tác thêm/sửa/xóa trên thiết bị này tạm bị khóa bởi Quản trị viên.'}
+                </div>
+              </div>
+            </div>
+          ) : null}
           {isWebClient && (status.kicked_message || !serverRunning) ? (
             <div className="global-db-error-banner" role="alert" data-testid="dsk-client-disconnected-banner">
               <div className="inline-icon-text">

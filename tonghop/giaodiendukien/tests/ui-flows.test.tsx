@@ -138,6 +138,9 @@ describe('UI DOM Integration Flows (Mobile & Desktop)', () => {
 
     fireEvent.click(screen.getByTestId('mob-tab-MOB-02'));
     expect(await screen.findByTestId('mob-screen-MOB-02')).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId('mob-inventory-search'), {
+      target: { value: 'Bơ lạt Anchor QA' },
+    });
     expect(await screen.findByText('Bơ lạt Anchor QA')).toBeInTheDocument();
   });
 

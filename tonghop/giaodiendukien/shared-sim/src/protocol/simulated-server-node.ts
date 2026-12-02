@@ -2,6 +2,9 @@ import { listAiScanPresets, runSimulatedAiScan } from '../data/ai-scan-presets';
 import { createInitialDatabaseState } from '../data/sql-seed-dataset';
 import { formatIsoTimestampInTimezone, getTodayInTimezone, shiftIsoDate } from '../domain/calendar-date';
 import {
+  dispatchAdminNoticeEvent,
+  dispatchAdminOverviewEvent,
+  dispatchClientRestrictionEvent,
   fetchPythonHydratedState,
   getPythonApiBase,
   isLivePythonServerOrigin,
@@ -9,6 +12,8 @@ import {
   mapPythonErrorToProtocolError,
   pythonApiRequest,
   setActivePythonClientId,
+  type AdminNotice,
+  type AdminOverviewResponse,
   type PythonRuntimeControlPayload,
 } from './python-live-bridge';
 import type {
@@ -520,14 +525,16 @@ export class SimulatedServerNode {
     if (this.sseSource || typeof EventSource === 'undefined') return;
     try {
       const pathname = typeof window !== 'undefined' ? (window.location?.pathname ?? '/') : '/';
-      const isMobilePath = pathname.startsWith('/mobile');
-      const isServerPath = pathname.startsWith('/server') || pathname.startsWith('/admin');
-      const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '').toLowerCase() : '';
       const params =
         typeof window !== 'undefined' ? new URLSearchParams(window.location?.search ?? '') : null;
+      const qMode = params?.get('mode');
+      const isMobilePath = pathname.startsWith('/mobile');
+      const isAdminPath = pathname.startsWith('/admin') || qMode === 'admin';
+      const isServerPath = pathname.startsWith('/server') || qMode === 'server';
+      const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '').toLowerCase() : '';
       const queryDevice = params?.get('device')?.trim() || '';
       let deviceLabel = queryDevice || 'Web Client (PC)';
-      let role: 'client' | 'server' = 'client';
+      let role: 'client' | 'server' | 'admin' = 'client';
       let prefix = 'web';
       if (isMobilePath) {
         prefix = 'mob';
@@ -545,6 +552,10 @@ export class SimulatedServerNode {
         else if (ua.includes('ipad')) deviceLabel = 'iPad (Mobile Client)';
         else if (ua.includes('android')) deviceLabel = 'Android (Mobile Client)';
         else deviceLabel = 'Mobile Client (Trình duyệt)';
+      } else if (isAdminPath) {
+        prefix = 'adm';
+        role = 'admin';
+        deviceLabel = 'Admin Console';
       } else if (isServerPath) {
         prefix = 'srv';
         role = 'server';
@@ -572,7 +583,7 @@ export class SimulatedServerNode {
       this.sseSource = es;
 
       // Instant server disconnect when closing tab or FEFO-Client.exe (even behind Render proxy)
-      if (role !== 'server' && typeof window !== 'undefined') {
+      if (role === 'client' && typeof window !== 'undefined') {
         const notifyUnload = () => {
           const activeId = this.activeSseClientId;
           if (!activeId) return;
@@ -599,6 +610,8 @@ export class SimulatedServerNode {
             connected_clients?: unknown;
             lan_ip?: string;
             wifi_ssid?: string;
+            restricted?: boolean;
+            restricted_reason?: string;
             runtime_control?: PythonRuntimeControlPayload;
             recent_traces?: Array<{
               id?: string;
@@ -610,6 +623,12 @@ export class SimulatedServerNode {
               payload_summary?: string;
             }>;
           };
+          if (typeof parsed.restricted === 'boolean') {
+            dispatchClientRestrictionEvent({
+              restricted: parsed.restricted,
+              reason: parsed.restricted_reason || '',
+            });
+          }
           if (Array.isArray(parsed.connected_clients)) {
             this.applyLiveClientsList(parsed.connected_clients);
           }
@@ -682,6 +701,45 @@ export class SimulatedServerNode {
             this.packetLogs.length = 80;
           }
           this.notifyStatusSubscribers();
+        } catch {
+          // ignore
+        }
+      });
+
+      es.addEventListener('admin_notice', (evt: MessageEvent) => {
+        try {
+          const notice = JSON.parse(String(evt.data || '{}')) as AdminNotice;
+          if (notice && notice.message) {
+            dispatchAdminNoticeEvent(notice);
+          }
+        } catch {
+          // ignore
+        }
+      });
+
+      es.addEventListener('client_restriction_changed', (evt: MessageEvent) => {
+        try {
+          const parsed = JSON.parse(String(evt.data || '{}')) as {
+            restricted?: boolean;
+            reason?: string;
+          };
+          dispatchClientRestrictionEvent({
+            restricted: Boolean(parsed.restricted),
+            reason: String(parsed.reason || ''),
+          });
+        } catch {
+          // ignore
+        }
+      });
+
+      es.addEventListener('admin_state_changed', (evt: MessageEvent) => {
+        try {
+          const overview = JSON.parse(String(evt.data || '{}')) as AdminOverviewResponse;
+          if (overview && Array.isArray(overview.connected_clients)) {
+            this.applyLiveClientsList(overview.connected_clients);
+            dispatchAdminOverviewEvent(overview);
+            this.notifyStatusSubscribers();
+          }
         } catch {
           // ignore
         }

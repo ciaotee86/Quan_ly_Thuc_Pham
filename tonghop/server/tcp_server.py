@@ -251,7 +251,7 @@ class SseBroker:
 
     def get_connected_clients(self) -> list[dict[str, Any]]:
         with self._lock:
-            return [
+            raw_clients = [
                 {
                     "client_id": e["client_id"],
                     "device_name": e["device_name"],
@@ -261,8 +261,16 @@ class SseBroker:
                     "status": e["status"],
                 }
                 for e in self._subscribers
-                if e.get("role", "client") != "server"
+                if e.get("role", "client") not in ("server", "admin")
             ]
+        with _ADMIN_LOCK:
+            for item in raw_clients:
+                cid = item["client_id"]
+                r_info = _RESTRICTED_CLIENTS.get(cid)
+                item["restricted"] = bool(r_info)
+                item["restricted_reason"] = str(r_info.get("reason", "")) if r_info else ""
+                item["warning_count"] = int(_CLIENT_WARNING_COUNTS.get(cid, 0))
+        return raw_clients
 
     def publish(self, event_name: str, data: dict[str, Any]) -> int:
         with self._lock:
@@ -288,10 +296,33 @@ class SseBroker:
                 pass
         return delivered
 
+    def publish_to_client(self, client_id: str, event_name: str, data: dict[str, Any]) -> int:
+        with self._lock:
+            queues = [e["queue"] for e in self._subscribers if e.get("client_id") == client_id]
+        delivered = 0
+        for sub_queue in queues:
+            try:
+                sub_queue.put_nowait((event_name, data))
+                delivered += 1
+            except queue.Full:
+                pass
+        return delivered
+
+    def find_client_by_id(self, client_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            for entry in self._subscribers:
+                if entry.get("client_id") == client_id:
+                    return {
+                        "client_id": entry["client_id"],
+                        "device_name": entry["device_name"],
+                        "ip_address": entry["ip_address"],
+                    }
+        return None
+
     def find_device_by_ip(self, ip_address: str) -> str:
         with self._lock:
             for entry in reversed(self._subscribers):
-                if entry.get("role", "client") != "server" and entry.get("ip_address") == ip_address:
+                if entry.get("role", "client") not in ("server", "admin") and entry.get("ip_address") == ip_address:
                     return str(entry.get("device_name") or ip_address)
         return ""
 
@@ -299,6 +330,109 @@ class SseBroker:
     def subscriber_count(self) -> int:
         with self._lock:
             return len(self._subscribers)
+
+
+_ADMIN_LOCK = threading.Lock()
+_RESTRICTED_CLIENTS: dict[str, dict[str, str]] = {}
+_CLIENT_WARNING_COUNTS: dict[str, int] = {}
+_ADMIN_NOTICES: deque[dict[str, Any]] = deque(maxlen=60)
+_ADMIN_NOTICE_SEQ = 0
+
+_CLIENT_WRITE_ENDPOINTS = frozenset(
+    {
+        "/api/food/add",
+        "/api/food/update",
+        "/api/food/use",
+        "/api/food/adjust",
+        "/api/food/delete",
+        "/api/catalogs/category/save",
+        "/api/catalogs/category/delete",
+        "/api/catalogs/unit/save",
+        "/api/catalogs/unit/delete",
+        "/api/catalogs/location/save",
+        "/api/catalogs/location/delete",
+        "/api/recipes/save",
+        "/api/recipes/delete",
+    }
+)
+
+
+def _record_admin_notice(
+    *,
+    severity: str,
+    target_client_id: str,
+    target_device_name: str,
+    title: str,
+    message: str,
+    sender: str = "Quản trị viên (Admin)",
+) -> dict[str, Any]:
+    global _ADMIN_NOTICE_SEQ
+    sev = severity.strip().lower()
+    if sev not in ("info", "warning", "urgent"):
+        sev = "warning"
+    with _ADMIN_LOCK:
+        _ADMIN_NOTICE_SEQ += 1
+        notice = {
+            "id": f"adm-{_ADMIN_NOTICE_SEQ}",
+            "severity": sev,
+            "target_client_id": target_client_id,
+            "target_device_name": target_device_name,
+            "title": title.strip()[:120] or "Cảnh báo từ Quản trị viên",
+            "message": message.strip()[:400],
+            "sender": sender.strip()[:80] or "Quản trị viên (Admin)",
+            "timestamp": _local_timestamp(),
+        }
+        _ADMIN_NOTICES.appendleft(notice)
+        if target_client_id != "ALL":
+            _CLIENT_WARNING_COUNTS[target_client_id] = _CLIENT_WARNING_COUNTS.get(target_client_id, 0) + 1
+    return notice
+
+
+def _get_admin_overview() -> dict[str, Any]:
+    clients = SSE_BROKER.get_connected_clients()
+    with _ADMIN_LOCK:
+        restricted_list = [
+            {"client_id": cid, **meta} for cid, meta in _RESTRICTED_CLIENTS.items()
+        ]
+        notices_list = list(_ADMIN_NOTICES)
+    return {
+        "ok": True,
+        "connected_clients": clients,
+        "restricted_clients": restricted_list,
+        "notices": notices_list,
+        "active_warnings_count": len(notices_list),
+        "restricted_count": len(restricted_list),
+        "server_time": _local_timestamp(),
+    }
+
+
+def _check_client_restricted(
+    method: str,
+    path: str,
+    req_headers: dict[str, str] | None,
+) -> tuple[int, dict[str, Any]] | None:
+    if method != "POST" or path not in _CLIENT_WRITE_ENDPOINTS:
+        return None
+    hdrs = req_headers or {}
+    role = hdrs.get("x-client-role", "client").strip().lower()
+    if role in ("server", "admin"):
+        return None
+    cid = hdrs.get("x-client-id", "").strip()
+    if not cid:
+        return None
+    with _ADMIN_LOCK:
+        info = _RESTRICTED_CLIENTS.get(cid)
+    if not info:
+        return None
+    reason = info.get("reason") or "Admin đang bật chế độ Chỉ xem cho thiết bị này."
+    return (
+        HTTPStatus.FORBIDDEN,
+        {
+            "error": f"Thiết bị đang bị Quản trị viên hạn chế quyền ghi (chế độ Chỉ xem). Lý do: {reason}",
+            "code": "ADMIN_RESTRICTED",
+            "restricted_reason": reason,
+        },
+    )
 
 
 SSE_BROKER = SseBroker()
@@ -753,10 +887,15 @@ def _stream_sse(
             "timestamp": _utc_timestamp(),
             "message": "SSE stream connected",
         }
-        if role == "server":
+        if role in ("server", "admin"):
             connected_payload["recent_traces"] = _get_recent_traces(40)
+        else:
+            with _ADMIN_LOCK:
+                r_info = _RESTRICTED_CLIENTS.get(client_id)
+                connected_payload["restricted"] = bool(r_info)
+                connected_payload["restricted_reason"] = str(r_info.get("reason", "")) if r_info else ""
         client_sock.sendall(_format_sse_event("connected", connected_payload))
-        if role != "server":
+        if role not in ("server", "admin"):
             SSE_BROKER.publish(
                 "clients_changed",
                 {
@@ -798,7 +937,7 @@ def _stream_sse(
         LOGGER.debug("SSE client disconnected: %s (%s)", client_address[0], device_name)
     finally:
         removed = SSE_BROKER.unsubscribe(sub_queue)
-        if role != "server" and removed is not None:
+        if role not in ("server", "admin") and removed is not None:
             SSE_BROKER.publish(
                 "clients_changed",
                 {
@@ -1091,6 +1230,11 @@ def _dispatch(
         "/api/system/reset": "POST",
         "/api/ai/scan": "POST",
         "/api/ai/suggest-recipes": "POST",
+        "/api/admin/overview": "GET",
+        "/api/admin/warn": "POST",
+        "/api/admin/restrict-client": "POST",
+        "/api/admin/verify-pin": "POST",
+        "/api/admin/clear-notices": "POST",
     }
     expected_method = route_methods.get(path)
     if expected_method is None:
@@ -1353,6 +1497,119 @@ def _dispatch(
         )
         return HTTPStatus.OK, result
 
+    if path == "/api/admin/overview":
+        return HTTPStatus.OK, _get_admin_overview()
+
+    if path == "/api/admin/verify-pin":
+        pin_input = str(payload.get("pin") or "").strip()
+        cfg_fn = _find_service(services, ("get_system_config",))
+        cfg = cfg_fn()
+        expected_pin = str(cfg.get("pairing_pin") or "4829").strip()
+        if pin_input == expected_pin:
+            return HTTPStatus.OK, {"ok": True}
+        return HTTPStatus.UNAUTHORIZED, {
+            "ok": False,
+            "error": "Mã PIN quản trị chưa đúng. Vui lòng kiểm tra mã PIN trên Server Console.",
+        }
+
+    if path == "/api/admin/warn":
+        target_cid = str(payload.get("target_client_id") or "ALL").strip() or "ALL"
+        severity = str(payload.get("severity") or "warning").strip().lower()
+        title = str(payload.get("title") or "").strip()
+        message = str(payload.get("message") or "").strip()
+        sender = str(payload.get("sender") or "Quản trị viên (Admin)").strip()
+        if not message:
+            raise HttpRequestError("Vui lòng nhập nội dung cảnh báo / thông báo.")
+        if target_cid == "ALL":
+            target_label = "Tất cả Client đang kết nối"
+        else:
+            found = SSE_BROKER.find_client_by_id(target_cid)
+            target_label = found["device_name"] if found else target_cid
+        notice = _record_admin_notice(
+            severity=severity,
+            target_client_id=target_cid,
+            target_device_name=target_label,
+            title=title or ("Cảnh báo khẩn từ Admin" if severity == "urgent" else "Cảnh báo từ Quản trị viên"),
+            message=message,
+            sender=sender,
+        )
+        if target_cid == "ALL":
+            delivered = SSE_BROKER.publish_to_role("client", "admin_notice", notice)
+        else:
+            delivered = SSE_BROKER.publish_to_client(target_cid, "admin_notice", notice)
+        SSE_BROKER.publish_to_role("admin", "admin_state_changed", _get_admin_overview())
+        SSE_BROKER.publish_to_role("server", "admin_state_changed", _get_admin_overview())
+        return HTTPStatus.OK, {
+            "ok": True,
+            "notice": notice,
+            "delivered_count": delivered,
+            "overview": _get_admin_overview(),
+        }
+
+    if path == "/api/admin/restrict-client":
+        cid = str(payload.get("client_id") or "").strip()
+        if not cid:
+            raise HttpRequestError("Thiếu trường client_id.")
+        restricted = bool(payload.get("restricted", True))
+        reason = str(payload.get("reason") or "").strip() or (
+            "Admin tạm khóa quyền chỉnh sửa (chế độ Chỉ xem)." if restricted else "Admin đã mở lại đầy đủ quyền."
+        )
+        found = SSE_BROKER.find_client_by_id(cid)
+        target_label = found["device_name"] if found else cid
+        with _ADMIN_LOCK:
+            if restricted:
+                _RESTRICTED_CLIENTS[cid] = {
+                    "device_name": target_label,
+                    "reason": reason,
+                    "at": _local_timestamp(),
+                }
+            else:
+                _RESTRICTED_CLIENTS.pop(cid, None)
+        notice = _record_admin_notice(
+            severity="warning" if restricted else "info",
+            target_client_id=cid,
+            target_device_name=target_label,
+            title="Hạn chế quyền thao tác (Chỉ xem)" if restricted else "Đã mở khóa quyền thao tác",
+            message=reason,
+            sender="Quản trị viên (Admin)",
+        )
+        SSE_BROKER.publish_to_client(
+            cid,
+            "client_restriction_changed",
+            {
+                "client_id": cid,
+                "restricted": restricted,
+                "reason": reason,
+                "timestamp": _utc_timestamp(),
+            },
+        )
+        SSE_BROKER.publish_to_client(cid, "admin_notice", notice)
+        SSE_BROKER.publish(
+            "clients_changed",
+            {
+                "action": "client_restricted" if restricted else "client_unrestricted",
+                "client_id": cid,
+                "device_name": target_label,
+                "connected_clients": SSE_BROKER.get_connected_clients(),
+                "timestamp": _utc_timestamp(),
+            },
+        )
+        SSE_BROKER.publish_to_role("admin", "admin_state_changed", _get_admin_overview())
+        return HTTPStatus.OK, {
+            "ok": True,
+            "client_id": cid,
+            "restricted": restricted,
+            "overview": _get_admin_overview(),
+        }
+
+    if path == "/api/admin/clear-notices":
+        with _ADMIN_LOCK:
+            _ADMIN_NOTICES.clear()
+            _CLIENT_WARNING_COUNTS.clear()
+        overview = _get_admin_overview()
+        SSE_BROKER.publish_to_role("admin", "admin_state_changed", overview)
+        return HTTPStatus.OK, overview
+
     return HTTPStatus.NOT_FOUND, {"error": "Không tìm thấy API.", "path": path}
 
 
@@ -1398,8 +1655,12 @@ def _handle_client(client_sock: socket.socket, client_address: tuple[str, int]) 
                 if fault_hit is not None:
                     status, result = fault_hit
                 else:
-                    payload = _parse_json_body(body) if method == "POST" else {}
-                    status, result = _dispatch(method, path, query, payload, req_headers=_headers)
+                    restricted_hit = _check_client_restricted(method, path, _headers)
+                    if restricted_hit is not None:
+                        status, result = restricted_hit
+                    else:
+                        payload = _parse_json_body(body) if method == "POST" else {}
+                        status, result = _dispatch(method, path, query, payload, req_headers=_headers)
 
             response_payload = result
             if status >= 400:

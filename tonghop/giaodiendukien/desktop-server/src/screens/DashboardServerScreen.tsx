@@ -13,6 +13,7 @@ import {
   Play,
   QrCode,
   Radio,
+  Shield,
   Smartphone,
   Sparkles,
   Square,
@@ -111,6 +112,7 @@ export function DashboardServerScreen({
   }, [status.effective_date, stats?.start_date, statsQuery.range_days]);
 
   const isWebClient = roleMode === 'web-client';
+  const isAdminConsole = roleMode === 'admin-console';
   const isServerConsole = roleMode === 'server-console';
   const serverRunning = status.runtime.server_running;
   const dbHealthy = status.runtime.db_healthy;
@@ -215,10 +217,20 @@ export function DashboardServerScreen({
               <span>{serverRunning ? 'Tạm dừng Server' : 'Bật Server'}</span>
             </button>
             <a
-              href="/"
+              href="/admin"
               target="_blank"
               rel="noreferrer"
               className="btn-lux-gold"
+              style={{ textDecoration: 'none' }}
+            >
+              <Shield size={14} />
+              <span>Cổng Admin</span>
+            </a>
+            <a
+              href="/"
+              target="_blank"
+              rel="noreferrer"
+              className="btn-lux-outline"
               style={{ textDecoration: 'none' }}
             >
               <Monitor size={14} />
@@ -580,12 +592,18 @@ export function DashboardServerScreen({
           <div>
             <div className="lux-hero-eyebrow">
               <Sparkles size={12} />
-              <span>Maison FEFO · Kho Bếp Gia Đình</span>
+              <span>
+                {isAdminConsole
+                  ? 'Maison FEFO · Quản trị viên (Admin)'
+                  : 'Maison FEFO · Kho Bếp Gia Đình'}
+              </span>
             </div>
             <h1 className="lux-hero-title">
-              {isWebClient
-                ? 'Không gian Quản lý Thực phẩm Gia đình'
-                : 'Tổng quan Kho Thực phẩm & Giám sát Server'}
+              {isAdminConsole
+                ? 'Không gian Quản trị & Kho Thực phẩm Gia đình'
+                : isWebClient
+                  ? 'Không gian Quản lý Thực phẩm Gia đình'
+                  : 'Tổng quan Kho Thực phẩm & Giám sát Server'}
             </h1>
             <p className="lux-hero-desc">
               Theo dõi hạn sử dụng ưu tiên FEFO, tự động đề xuất hơn 110 món ăn gia đình Việt Nam
@@ -602,9 +620,19 @@ export function DashboardServerScreen({
           </div>
         </div>
         <div className="lux-hero-actions">
+          {isAdminConsole ? (
+            <button
+              type="button"
+              className="btn-lux-gold"
+              onClick={() => onNavigate('DSK-08')}
+            >
+              <Shield size={15} />
+              <span>Quản trị User &amp; Warning ({activeClients.length})</span>
+            </button>
+          ) : null}
           <button
             type="button"
-            className="btn-lux-gold"
+            className={isAdminConsole ? 'btn-lux-outline' : 'btn-lux-gold'}
             onClick={() => onNavigate('DSK-02')}
           >
             <ChefHat size={15} />

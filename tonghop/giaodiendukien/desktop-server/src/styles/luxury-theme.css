@@ -728,3 +728,89 @@ body {
   font-weight: 600;
   color: var(--accent);
 }
+
+/* ── 9. ADMIN PORTAL, LIVE WARNING BANNERS & LOGIN GATE ── */
+.admin-split-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(320px, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 1024px) {
+  .admin-split-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.admin-notices-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.admin-notice-row {
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: #FFFEFB;
+  border: 1px solid var(--border-hairline);
+  border-left: 3.5px solid var(--gold-base);
+}
+
+.admin-notice-row.is-urgent {
+  border-left-color: #B91C1C;
+  background: #FFF9F9;
+}
+
+.admin-notice-row.is-info {
+  border-left-color: var(--accent);
+  background: #F4FBF9;
+}
+
+.admin-warning-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 15px;
+  margin-bottom: 12px;
+  border-radius: 13px;
+  border: 1px solid rgba(201, 159, 73, 0.5);
+  background: linear-gradient(135deg, #FEF7E4 0%, #FBECC9 100%);
+  color: #6B4408;
+  box-shadow: 0 6px 18px -8px rgba(180, 83, 9, 0.25);
+}
+
+.admin-warning-banner.is-urgent {
+  border-color: rgba(185, 28, 28, 0.42);
+  background: linear-gradient(135deg, #FEF0F0 0%, #FDE2E2 100%);
+  color: #991B1B;
+}
+
+.admin-warning-banner.is-info {
+  border-color: rgba(12, 89, 80, 0.35);
+  background: linear-gradient(135deg, #EDF8F5 0%, #DBF1EB 100%);
+  color: #0D4B43;
+}
+
+.admin-login-stage {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background:
+    radial-gradient(640px 360px at 85% 15%, rgba(201, 159, 73, 0.16), transparent 64%),
+    radial-gradient(540px 360px at 15% 88%, rgba(12, 89, 80, 0.16), transparent 62%),
+    linear-gradient(160deg, #07201D 0%, #0B2F2B 48%, #061917 100%);
+}
+
+.admin-login-card {
+  width: 100%;
+  max-width: 420px;
+  padding: 28px 26px;
+  border-radius: 20px;
+  background: linear-gradient(180deg, #FFFEFC 0%, #FAF6EC 100%);
+  border: 1.5px solid rgba(214, 174, 91, 0.52);
+  box-shadow: 0 28px 64px -12px rgba(0, 0, 0, 0.45);
+}
