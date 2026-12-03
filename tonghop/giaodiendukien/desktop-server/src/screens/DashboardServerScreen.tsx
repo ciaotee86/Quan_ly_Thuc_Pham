@@ -101,8 +101,11 @@ export function DashboardServerScreen({
   const [traceFilter, setTraceFilter] = useState<'all' | 'db' | 'network'>('all');
   const [traceSearch, setTraceSearch] = useState('');
   const [expandAllPackets, setExpandAllPackets] = useState(false);
+  const [showInternalServerLogs, setShowInternalServerLogs] = useState(false);
   const [copiedWireshark, setCopiedWireshark] = useState(false);
   const prevEffectiveDateRef = useRef(status.effective_date);
+  const packetConsoleRef = useRef<HTMLDivElement | null>(null);
+  const shouldAutoScrollRef = useRef(true);
 
   useEffect(() => {
     const effectiveChanged = prevEffectiveDateRef.current !== status.effective_date;
@@ -198,17 +201,70 @@ export function DashboardServerScreen({
     return { kind: 'read', pktBadge: resolvedBadge, isDbWrite: false, badgeClass: 'is-ok', rowClass: '' };
   };
 
-  const dbWriteCount = status.packet_logs.filter((p) => classifyPacket(p).kind === 'db').length;
-  const networkPushErrCount = status.packet_logs.filter((p) => {
+  const isInternalUiEcho = (pkt: ServerStatusSnapshot['packet_logs'][number]): boolean =>
+    (pkt.role === 'server' || (pkt.device || '').startsWith('Server Control UI')) &&
+    pkt.action !== 'SERVER_STARTED' &&
+    pkt.action !== 'RUNTIME_CONTROL';
+
+  const internalUiLogCount = status.packet_logs.filter(isInternalUiEcho).length;
+  const basePacketLogs =
+    isServerConsole && !showInternalServerLogs
+      ? status.packet_logs.filter((pkt) => !isInternalUiEcho(pkt))
+      : status.packet_logs;
+
+  const dbWriteCount = basePacketLogs.filter((p) => classifyPacket(p).kind === 'db').length;
+  const networkPushErrCount = basePacketLogs.filter((p) => {
     const k = classifyPacket(p).kind;
     return k === 'conn' || k === 'sse' || k === 'err';
   }).length;
-  const filteredPacketLogs = status.packet_logs.filter((pkt) => {
+  const filteredPacketLogs = basePacketLogs.filter((pkt) => {
     const info = classifyPacket(pkt);
     if (traceFilter === 'db') return info.kind === 'db';
     if (traceFilter === 'network') return info.kind === 'conn' || info.kind === 'sse' || info.kind === 'err';
     return true;
   });
+
+  const cleanQuery = traceSearch.trim().toLowerCase();
+  const visiblePackets = cleanQuery
+    ? filteredPacketLogs.filter((pkt) => {
+        const hay = [
+          pkt.action,
+          pkt.device,
+          pkt.src_endpoint,
+          pkt.dst_endpoint,
+          pkt.payload_summary,
+          pkt.raw_payload_preview,
+          pkt.seq !== undefined ? `#${pkt.seq}` : '',
+          pkt.packet_type,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return hay.includes(cleanQuery);
+      })
+    : filteredPacketLogs;
+
+  // Render oldest-to-newest so newest console entries appear at the bottom.
+  const chronologicalTracePackets = [...visiblePackets.slice(0, 150)].reverse();
+  const chronologicalCompactPackets = [...status.packet_logs.slice(0, 20)].reverse();
+  const latestTracePacketId = isServerConsole
+    ? (chronologicalTracePackets[chronologicalTracePackets.length - 1]?.id ?? '')
+    : (chronologicalCompactPackets[chronologicalCompactPackets.length - 1]?.id ?? '');
+  const renderedPacketCount = isServerConsole
+    ? chronologicalTracePackets.length
+    : chronologicalCompactPackets.length;
+
+  const handlePacketConsoleScroll = () => {
+    const el = packetConsoleRef.current;
+    if (!el) return;
+    shouldAutoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
+  };
+
+  useEffect(() => {
+    const el = packetConsoleRef.current;
+    if (!el || !shouldAutoScrollRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [isServerConsole, traceFilter, cleanQuery, latestTracePacketId, renderedPacketCount]);
 
   const serverPort = status.system_config.server_port || 9000;
   const wiresharkFilter = `tcp.port == ${serverPort}`;
@@ -236,26 +292,6 @@ export function DashboardServerScreen({
   };
 
   if (isServerConsole) {
-    const cleanQuery = traceSearch.trim().toLowerCase();
-    const visiblePackets = cleanQuery
-      ? filteredPacketLogs.filter((pkt) => {
-          const hay = [
-            pkt.action,
-            pkt.device,
-            pkt.src_endpoint,
-            pkt.dst_endpoint,
-            pkt.payload_summary,
-            pkt.raw_payload_preview,
-            pkt.seq !== undefined ? `#${pkt.seq}` : '',
-            pkt.packet_type,
-          ]
-            .filter(Boolean)
-            .join(' ')
-            .toLowerCase();
-          return hay.includes(cleanQuery);
-        })
-      : filteredPacketLogs;
-
     return (
       <section
         className="server-trace-fullscreen"
@@ -277,7 +313,18 @@ export function DashboardServerScreen({
               Bắt trọn Frame nhị phân 14-byte <code>FEFO</code> + JSON UTF-8 · LAN:{' '}
               <strong className="mono-num">{status.system_config.server_ip}:{serverPort}</strong> · UDP{' '}
               <strong className="mono-num">:9001</strong> ·{' '}
-              <strong className="mono-num">{activeClients.length}</strong> Clients online
+              <span data-testid="dsk-server-online-summary">
+                {(status.online_admins ?? 0) > 0 ? (
+                  <>
+                    <strong className="mono-num">{activeClients.length}</strong> Clients ·{' '}
+                    <strong className="mono-num">{status.online_admins}</strong> Admin online
+                  </>
+                ) : (
+                  <>
+                    <strong className="mono-num">{activeClients.length}</strong> Clients online
+                  </>
+                )}
+              </span>
             </p>
           </div>
 
@@ -322,28 +369,52 @@ export function DashboardServerScreen({
         </header>
 
         <div className="server-trace-toolbar">
-          <div className="trace-filter-bar" role="tablist" aria-label="Bộ lọc nhật ký gói tin" style={{ marginBottom: 0 }}>
+          <div className="inline-icon-text" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <div className="trace-filter-bar" role="tablist" aria-label="Bộ lọc nhật ký gói tin" style={{ marginBottom: 0 }}>
+              <button
+                type="button"
+                className={`btn btn-sm ${traceFilter === 'all' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => {
+                  shouldAutoScrollRef.current = true;
+                  setTraceFilter('all');
+                }}
+              >
+                Tất cả ({basePacketLogs.length})
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${traceFilter === 'db' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => {
+                  shouldAutoScrollRef.current = true;
+                  setTraceFilter('db');
+                }}
+                data-testid="dsk-trace-filter-db"
+              >
+                GHI CSDL ({dbWriteCount})
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${traceFilter === 'network' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => {
+                  shouldAutoScrollRef.current = true;
+                  setTraceFilter('network');
+                }}
+              >
+                MẠNG / PUSH / LỖI ({networkPushErrCount})
+              </button>
+            </div>
             <button
               type="button"
-              className={`btn btn-sm ${traceFilter === 'all' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => setTraceFilter('all')}
+              className={`btn btn-sm ${showInternalServerLogs ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => {
+                shouldAutoScrollRef.current = true;
+                setShowInternalServerLogs((prev) => !prev);
+              }}
+              data-testid="dsk-server-toggle-internal-logs"
             >
-              Tất cả ({status.packet_logs.length})
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${traceFilter === 'db' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => setTraceFilter('db')}
-              data-testid="dsk-trace-filter-db"
-            >
-              GHI CSDL ({dbWriteCount})
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${traceFilter === 'network' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => setTraceFilter('network')}
-            >
-              MẠNG / PUSH / LỖI ({networkPushErrCount})
+              {showInternalServerLogs
+                ? `Ẩn log UI nội bộ (${internalUiLogCount})`
+                : `Hiện log UI nội bộ (${internalUiLogCount})`}
             </button>
           </div>
 
@@ -351,7 +422,10 @@ export function DashboardServerScreen({
             type="search"
             className="server-trace-search mono-num"
             value={traceSearch}
-            onChange={(e) => setTraceSearch(e.target.value)}
+            onChange={(e) => {
+              shouldAutoScrollRef.current = true;
+              setTraceSearch(e.target.value);
+            }}
             placeholder="Lọc nhanh theo Action, IP, Thiết bị, #Seq, Payload..."
             aria-label="Lọc gói tin TCP"
             data-testid="dsk-server-trace-search"
@@ -359,10 +433,12 @@ export function DashboardServerScreen({
         </div>
 
         <div
+          ref={packetConsoleRef}
+          onScroll={handlePacketConsoleScroll}
           className="packet-console server-trace-console"
           data-testid="dsk-packet-log-list"
         >
-          {visiblePackets.length === 0 ? (
+          {chronologicalTracePackets.length === 0 ? (
             <div className="packet-empty mono-num" style={{ padding: '48px 16px', fontSize: 13 }}>
               {traceSearch.trim()
                 ? `-- Không tìm thấy gói tin khớp từ khóa "${traceSearch.trim()}" --`
@@ -371,7 +447,7 @@ export function DashboardServerScreen({
                   : '-- Đang lắng nghe TCP :9000... Chưa có gói tin nào được ghi nhận --'}
             </div>
           ) : (
-            visiblePackets.slice(0, 150).map((pkt) => {
+            chronologicalTracePackets.map((pkt) => {
               const meta = classifyPacket(pkt);
               const hasHexOrPayload = Boolean(pkt.header_hex || pkt.raw_payload_preview);
               const prettyPayload = formatPrettyJson(pkt.raw_payload_preview);
@@ -387,6 +463,12 @@ export function DashboardServerScreen({
                     </span>
                     {meta.isDbWrite ? (
                       <span className="pkt-status is-db">GHI CSDL</span>
+                    ) : null}
+                    {pkt.role === 'admin' ? (
+                      <span className="pkt-meta-chip">ADMIN</span>
+                    ) : null}
+                    {isInternalUiEcho(pkt) ? (
+                      <span className="pkt-meta-chip">UI NỘI BỘ</span>
                     ) : null}
                     {pkt.seq !== undefined ? (
                       <span className="pkt-meta-chip">#{pkt.seq}</span>
@@ -1026,11 +1108,16 @@ export function DashboardServerScreen({
                 <span>Xóa log</span>
               </button>
             </div>
-            <div className="packet-console" data-testid="dsk-packet-log-list">
-              {status.packet_logs.length === 0 ? (
+            <div
+              ref={packetConsoleRef}
+              onScroll={handlePacketConsoleScroll}
+              className="packet-console"
+              data-testid="dsk-packet-log-list"
+            >
+              {chronologicalCompactPackets.length === 0 ? (
                 <div className="packet-empty mono-num">-- Chưa có gói tin nào được ghi nhận --</div>
               ) : (
-                status.packet_logs.slice(0, 20).map((pkt) => (
+                chronologicalCompactPackets.map((pkt) => (
                   <div key={pkt.id} className="packet-line mono-num">
                     <span className="pkt-time">{pkt.timestamp.slice(11)}</span>
                     <span className={`pkt-dir dir-${pkt.status.toLowerCase()}`}>{pkt.direction}</span>

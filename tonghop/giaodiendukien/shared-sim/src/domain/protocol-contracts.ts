@@ -106,6 +106,7 @@ export interface PacketLogEntry {
   src_endpoint?: string;
   dst_endpoint?: string;
   raw_payload_preview?: string;
+  role?: string;
 }
 
 export type ServerPushEventType =
@@ -140,6 +141,7 @@ export interface ServerStatusSnapshot {
   server_version: string;
   wifi_ssid?: string;
   kicked_message?: string | null;
+  online_admins?: number;
   connected_clients: ConnectedClientSession[];
   packet_logs: PacketLogEntry[];
   alerts_summary: AlertsSummary;

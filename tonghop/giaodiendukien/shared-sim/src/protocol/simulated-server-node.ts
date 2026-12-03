@@ -214,6 +214,7 @@ export class SimulatedServerNode {
   private pendingPythonPushSource: string | undefined = undefined;
   private liveClientsVersion = 0;
   private wifiSsid = '';
+  private onlineAdmins = 0;
   private kickedByServerMessage: string | null = null;
   private lastCookRecipeSummary: { deducted_count: number; skipped_missing: number } | null = null;
 
@@ -359,6 +360,10 @@ export class SimulatedServerNode {
             this.wifiSsid = res.statusPayload.wifi_ssid;
             metaChanged = true;
           }
+          if (typeof res.statusPayload?.online_admins === 'number' && res.statusPayload.online_admins !== this.onlineAdmins) {
+            this.onlineAdmins = res.statusPayload.online_admins;
+            metaChanged = true;
+          }
           if (res.statusPayload?.runtime_control) {
             const prevSig = JSON.stringify(this.runtime);
             this.applyLiveRuntimeControl(res.statusPayload.runtime_control, false);
@@ -395,6 +400,9 @@ export class SimulatedServerNode {
         this.runtime.simulated_latency_ms = 0;
         if (typeof res.statusPayload?.wifi_ssid === 'string') {
           this.wifiSsid = res.statusPayload.wifi_ssid;
+        }
+        if (typeof res.statusPayload?.online_admins === 'number') {
+          this.onlineAdmins = res.statusPayload.online_admins;
         }
         if (res.statusPayload?.runtime_control) {
           this.applyLiveRuntimeControl(res.statusPayload.runtime_control, false);
@@ -507,10 +515,14 @@ export class SimulatedServerNode {
       return true;
     }
     const st = await pythonApiRequest<{
+      online_admins?: number;
       runtime_control?: PythonRuntimeControlPayload;
     }>('GET', '/api/status');
     if (!st.ok || !st.data) {
       return false;
+    }
+    if (typeof st.data.online_admins === 'number') {
+      this.onlineAdmins = st.data.online_admins;
     }
     if (st.data.runtime_control) {
       this.applyLiveRuntimeControl(st.data.runtime_control, false);
@@ -571,6 +583,7 @@ export class SimulatedServerNode {
       ...(t.src_endpoint ? { src_endpoint: String(t.src_endpoint) } : {}),
       ...(t.dst_endpoint ? { dst_endpoint: String(t.dst_endpoint) } : {}),
       ...(t.raw_payload_preview ? { raw_payload_preview: String(t.raw_payload_preview) } : {}),
+      ...(t.role ? { role: String(t.role) } : {}),
     };
   }
 
@@ -605,6 +618,7 @@ export class SimulatedServerNode {
     const res = await pythonApiRequest<{
       lan_ip?: string;
       wifi_ssid?: string;
+      online_admins?: number;
       connected_clients?: unknown;
       recent_traces?: PythonPacketTracePayload[];
     }>('GET', '/api/status');
@@ -616,6 +630,10 @@ export class SimulatedServerNode {
     }
     if (typeof res.data.wifi_ssid === 'string' && res.data.wifi_ssid !== this.wifiSsid) {
       this.wifiSsid = res.data.wifi_ssid;
+      changed = true;
+    }
+    if (typeof res.data.online_admins === 'number' && res.data.online_admins !== this.onlineAdmins) {
+      this.onlineAdmins = res.data.online_admins;
       changed = true;
     }
     if (Array.isArray(res.data.connected_clients) && this.liveClientsVersion === clientsVerBefore) {
@@ -660,12 +678,16 @@ export class SimulatedServerNode {
       if (evt === 'connected') {
         const parsed = parsedObj as {
           data_version?: number;
+          online_admins?: number;
           connected_clients?: unknown;
           lan_ip?: string;
           wifi_ssid?: string;
           runtime_control?: PythonRuntimeControlPayload;
           recent_traces?: PythonPacketTracePayload[];
         };
+        if (typeof parsed.online_admins === 'number') {
+          this.onlineAdmins = parsed.online_admins;
+        }
         if (Array.isArray(parsed.connected_clients)) {
           this.applyLiveClientsList(parsed.connected_clients);
         }
@@ -840,6 +862,10 @@ export class SimulatedServerNode {
       }
 
       if (evt === 'admin_state_changed') {
+        if (typeof parsedObj.online_admins === 'number' && parsedObj.online_admins !== this.onlineAdmins) {
+          this.onlineAdmins = parsedObj.online_admins;
+          this.notifyStatusSubscribers();
+        }
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('fefo:admin-overview'));
         }
@@ -851,8 +877,12 @@ export class SimulatedServerNode {
           action?: string;
           device_name?: string;
           ip_address?: string;
+          online_admins?: number;
           connected_clients?: unknown;
         };
+        if (typeof parsed.online_admins === 'number') {
+          this.onlineAdmins = parsed.online_admins;
+        }
         if (Array.isArray(parsed.connected_clients)) {
           this.applyLiveClientsList(parsed.connected_clients);
         }
@@ -1278,6 +1308,7 @@ export class SimulatedServerNode {
       server_version: this.pythonLiveEnabled ? '1.0.0-python-sqlite' : SERVER_VERSION,
       wifi_ssid: this.wifiSsid || undefined,
       kicked_message: this.kickedByServerMessage,
+      online_admins: this.onlineAdmins,
       connected_clients: this.connectedClients.map((c) => ({ ...c })),
       packet_logs: this.packetLogs.map((l) => ({ ...l })),
       alerts_summary: calculateAlertsSummary(this.db),

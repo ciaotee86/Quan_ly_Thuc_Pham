@@ -43,6 +43,7 @@ export interface PythonPacketTracePayload {
   latency_ms?: number;
   client_ip?: string;
   device?: string;
+  role?: string;
   payload_summary?: string;
   raw_payload_preview?: string;
 }
@@ -70,6 +71,7 @@ export interface PythonStatusPayload {
   web_client_url?: string;
   mobile_url?: string;
   sse_subscribers?: number;
+  online_admins?: number;
   connected_clients?: ConnectedClientSession[];
   runtime_control?: PythonRuntimeControlPayload;
   recent_traces?: PythonPacketTracePayload[];
@@ -726,6 +728,7 @@ interface PythonSyncStatePayload {
   tcp_port?: number;
   udp_port?: number;
   wireshark_filter?: string;
+  online_admins?: number;
   connected_clients?: ConnectedClientSession[];
   runtime_control?: PythonRuntimeControlPayload;
   recent_traces?: PythonPacketTracePayload[];
@@ -788,6 +791,7 @@ export async function fetchPythonHydratedState(
           tcp_port: syncRes.data.tcp_port,
           udp_port: syncRes.data.udp_port,
           wireshark_filter: syncRes.data.wireshark_filter,
+          online_admins: syncRes.data.online_admins ?? syncRes.data.status?.online_admins,
           runtime_control: syncRes.data.runtime_control,
           connected_clients: partialClients,
           recent_traces: Array.isArray(syncRes.data.recent_traces)
