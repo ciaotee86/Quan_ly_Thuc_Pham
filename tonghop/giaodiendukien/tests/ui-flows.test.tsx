@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AlertsSummary, ServerStatusSnapshot } from '@food-mgmt/shared-sim';
 
 // Stub third-party lucide-react SVG icon wrappers so they emit elements using the active
 // workspace React 18 instance instead of root hoisted React 19 (npm workspace peer split).
@@ -36,6 +37,7 @@ interface WorkspaceMounted {
 function mountWorkspaceApp(
   workspaceDir: 'mobile-client' | 'desktop-server',
   Component: unknown,
+  props?: Record<string, unknown>,
 ): WorkspaceMounted {
   const wsReact = req(path.join(rootDir, workspaceDir, 'node_modules', 'react'));
   const wsReactDomClient = req(
@@ -55,7 +57,7 @@ function mountWorkspaceApp(
 
   wsTestUtils.act(() => {
     root = wsReactDomClient.createRoot(container);
-    root!.render(wsReact.createElement(Component));
+    root!.render(wsReact.createElement(Component, props ?? null));
   });
 
   return {
@@ -240,6 +242,201 @@ describe('UI DOM Integration Flows (Mobile & Desktop)', () => {
     fireEvent.click(screen.getByTestId('dsk-sim-plus-3d'));
     await waitFor(() => {
       expect(screen.getByTestId('dsk-sim-effective-date')).toHaveTextContent('2026-11-14');
+    });
+  });
+
+  it('renders Server Packet Trace logs chronologically from top (oldest) to bottom (newest)', async () => {
+    const sharedSim = await import('@food-mgmt/shared-sim');
+    sharedSim.getSharedDesktopServerNode().setSimulatedLatencyMs(0);
+
+    const { App: DesktopApp } = await import('@food-mgmt/desktop-server/App');
+    activeMount = mountWorkspaceApp('desktop-server', DesktopApp);
+
+    expect(await screen.findByTestId('dsk-screen-DSK-01')).toBeInTheDocument();
+    const traceList = screen.getByTestId('dsk-packet-log-list');
+    const initialCount = traceList.querySelectorAll('.packet-line').length;
+    expect(initialCount).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByTestId('dsk-server-demo-ping'));
+
+    await waitFor(() => {
+      const rows = traceList.querySelectorAll('.packet-line');
+      expect(rows.length).toBeGreaterThan(initialCount);
+      const lastRowText = rows[rows.length - 1]?.textContent ?? '';
+      expect(lastRowText).toContain('PING');
+    });
+  });
+
+  it('filters internal Server Control UI echoes by default, shows online summary, and toggles internal logs in server-console mode', async () => {
+    const { DashboardServerScreen } = await import(
+      '@food-mgmt/desktop-server/screens/DashboardServerScreen'
+    );
+
+    const alertsSummary: AlertsSummary = {
+      expired_items: [],
+      expiring_soon_items: [],
+      low_stock_items: [],
+      total_expiry_alerts: 0,
+      total_stock_alerts: 0,
+      unique_alert_item_count: 0,
+      total_alert_badge_count: 0,
+      reference_date: '2026-11-11',
+      scanned_at: '2026-11-11 10:00:00',
+    };
+
+    const status: ServerStatusSnapshot = {
+      runtime: {
+        server_running: true,
+        db_healthy: true,
+        simulated_latency_ms: 0,
+        force_next_error: 'NONE',
+        minimized_to_tray: false,
+      },
+      system_config: {
+        timezone: 'Asia/Ho_Chi_Minh',
+        warning_days_threshold: 3,
+        min_quantity_default: 1,
+        fefo_high_days: 1,
+        fefo_medium_days: 3,
+        simulated_date: '2026-11-11',
+        use_simulated_date: false,
+        server_ip: '127.0.0.1',
+        server_port: 9000,
+        pairing_pin: '4829',
+        auto_start_listener: true,
+        minimize_to_tray_on_close: false,
+        enable_os_alert_notifications: false,
+      },
+      effective_date: '2026-11-11',
+      server_version: '1.0.0',
+      online_admins: 1,
+      connected_clients: [],
+      // Stored newest-first (DashboardServerScreen reverses into oldest-top -> newest-bottom)
+      packet_logs: [
+        {
+          id: 'pkt-4',
+          timestamp: '2026-11-11 10:04:00',
+          direction: 'CLIENT->SERVER',
+          device: 'Quang (PC Desktop)',
+          role: 'client',
+          action: 'ADD_FOOD',
+          status: 'OK',
+          packet_type: 'REQ',
+          seq: 4,
+          byte_length: 128,
+          src_endpoint: '127.0.0.1:52002',
+          dst_endpoint: '127.0.0.1:9000',
+          latency_ms: 4,
+          payload_summary: 'Thêm thực phẩm Sữa tươi',
+        },
+        {
+          id: 'pkt-3',
+          timestamp: '2026-11-11 10:03:00',
+          direction: 'SERVER->PUSH',
+          device: 'Server Control UI (Tee)',
+          role: 'server',
+          action: 'PUSH:runtime_changed',
+          status: 'PUSH',
+          packet_type: 'PUSH',
+          seq: 3,
+          byte_length: 96,
+          src_endpoint: '127.0.0.1:9000',
+          dst_endpoint: '127.0.0.1:52001',
+          latency_ms: 0,
+          payload_summary: 'Cập nhật Runtime: Listener=ON · DB=OK',
+        },
+        {
+          id: 'pkt-2',
+          timestamp: '2026-11-11 10:02:00',
+          direction: 'CLIENT->SERVER',
+          device: 'Quang (Admin)',
+          role: 'admin',
+          action: 'ADMIN_OVERVIEW',
+          status: 'OK',
+          packet_type: 'REQ',
+          seq: 2,
+          byte_length: 84,
+          src_endpoint: '127.0.0.1:52003',
+          dst_endpoint: '127.0.0.1:9000',
+          latency_ms: 2,
+          payload_summary: 'Admin tải tổng quan Client -> 0 thiết bị online',
+        },
+        {
+          id: 'pkt-1',
+          timestamp: '2026-11-11 10:01:00',
+          direction: 'SERVER->CLIENT',
+          device: 'Server Console',
+          role: 'server',
+          action: 'SERVER_STARTED',
+          status: 'OK',
+          packet_type: 'RES',
+          seq: 1,
+          byte_length: 64,
+          src_endpoint: '127.0.0.1:9000',
+          dst_endpoint: '127.0.0.1:9000',
+          latency_ms: 1,
+          payload_summary: 'Server lắng nghe TCP :9000',
+        },
+      ],
+      alerts_summary: alertsSummary,
+    };
+
+    const noop = vi.fn();
+    activeMount = mountWorkspaceApp('desktop-server', DashboardServerScreen, {
+      roleMode: 'server-console',
+      status,
+      stats: null,
+      statsQuery: { range_days: 7 },
+      fefo: null,
+      alerts: alertsSummary,
+      allLots: [],
+      isLoading: false,
+      qrModalOpen: false,
+      onToggleQrModal: noop,
+      onChangeStatsQuery: noop,
+      onNavigate: noop,
+      onNavigateAlerts: noop,
+      onOpenAddFood: noop,
+      onOpenUseFood: noop,
+      onOpenDrawer: noop,
+      onToggleServerRunning: noop,
+      onToggleDbHealthy: noop,
+      onSetFaultMode: noop,
+      onClearPacketLogs: noop,
+      onKickClient: noop,
+      onSimulatePing: noop,
+      onSimulateUse: noop,
+    });
+
+    expect(await screen.findByTestId('dsk-screen-DSK-01')).toBeInTheDocument();
+    expect(screen.getByTestId('dsk-server-online-summary')).toHaveTextContent(
+      '0 Clients · 1 Admin online',
+    );
+    expect(screen.getByRole('button', { name: 'Tất cả (3)' })).toBeInTheDocument();
+
+    const traceList = screen.getByTestId('dsk-packet-log-list');
+    const defaultRows = Array.from(traceList.querySelectorAll('.packet-line'));
+    expect(defaultRows).toHaveLength(3);
+    expect(defaultRows[0].textContent).toContain('SERVER_STARTED');
+    expect(defaultRows[1].textContent).toContain('ADMIN_OVERVIEW');
+    expect(defaultRows[1].textContent).toContain('ADMIN');
+    expect(defaultRows[2].textContent).toContain('ADD_FOOD');
+    expect(traceList.textContent).not.toContain('Server Control UI (Tee)');
+    expect(traceList.textContent).not.toContain('PUSH:runtime_changed');
+
+    // Toggle internal UI logs ON -> reveals internal echo with UI NỘI BỘ badge & updates tab count
+    fireEvent.click(screen.getByTestId('dsk-server-toggle-internal-logs'));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Tất cả (4)' })).toBeInTheDocument();
+      const expandedRows = Array.from(traceList.querySelectorAll('.packet-line'));
+      expect(expandedRows).toHaveLength(4);
+      expect(expandedRows[0].textContent).toContain('SERVER_STARTED');
+      expect(expandedRows[1].textContent).toContain('ADMIN_OVERVIEW');
+      expect(expandedRows[2].textContent).toContain('PUSH:runtime_changed');
+      expect(expandedRows[2].textContent).toContain('Server Control UI (Tee)');
+      expect(expandedRows[2].textContent).toContain('UI NỘI BỘ');
+      expect(expandedRows[3].textContent).toContain('ADD_FOOD');
     });
   });
 });

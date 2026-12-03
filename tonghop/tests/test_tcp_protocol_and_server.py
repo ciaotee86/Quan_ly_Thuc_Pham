@@ -12,6 +12,7 @@ and redirect SQLite storage to an isolated temporary database so
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import queue
 import shutil
@@ -563,6 +564,110 @@ class TestLiveTcpAndUdpServerIntegration(unittest.TestCase):
             lan_client.close()
             admin_app.close()
 
+    def test_loopback_role_traces_payload_summary_and_online_admins_lifecycle(self) -> None:
+        server_pushes: queue.Queue[dict[str, Any]] = queue.Queue()
+        admin_pushes: queue.Queue[dict[str, Any]] = queue.Queue()
+
+        server_ctrl = TcpJsonClient(
+            host="127.0.0.1",
+            port=self.tcp_port,
+            client_id="dsk-srv-qa-trace",
+            device_name="Server Control UI",
+            role="server",
+            timeout=5.0,
+            on_push=server_pushes.put,
+        )
+        admin_app = TcpJsonClient(
+            host="127.0.0.1",
+            port=self.tcp_port,
+            client_id="dsk-adm-qa-trace",
+            device_name="Quang (Admin)",
+            role="admin",
+            timeout=5.0,
+            on_push=admin_pushes.put,
+        )
+
+        try:
+            srv_hello = server_ctrl.connect(send_hello=True)
+            self.assertIsNotNone(srv_hello)
+            self.assertTrue(srv_hello["ok"])
+            self.assertEqual(srv_hello["online_admins"], 0)
+            self.assertEqual(srv_hello["connected_clients"], [])
+
+            adm_hello = admin_app.connect(send_hello=True)
+            self.assertIsNotNone(adm_hello)
+            self.assertTrue(adm_hello["ok"])
+            self.assertEqual(adm_hello["role"], "admin")
+            self.assertEqual(adm_hello["device_name"], "Quang (Admin)")
+            self.assertEqual(adm_hello["online_admins"], 1)
+            self.assertEqual(adm_hello["connected_clients"], [])
+
+            while not server_pushes.empty():
+                server_pushes.get_nowait()
+            while not admin_pushes.empty():
+                admin_pushes.get_nowait()
+
+            # Trigger RUNTIME_CONTROL push (runtime_changed)
+            rc_res = server_ctrl.request("RUNTIME_CONTROL", {"server_running": False})
+            self.assertTrue(rc_res["ok"])
+            self.assertFalse(rc_res["runtime_control"]["server_running"])
+
+            self._wait_for_push_event(admin_pushes, "runtime_changed", "runtime_changed")
+            self._wait_for_push_event(server_pushes, "runtime_changed", "runtime_changed")
+
+            status_res = server_ctrl.request("GET_STATUS")
+            self.assertTrue(status_res["ok"])
+            self.assertEqual(status_res["online_admins"], 1)
+            self.assertEqual(status_res["connected_clients"], [])
+
+            traces = status_res["recent_traces"]
+            push_traces = [tr for tr in traces if tr["action"] == "PUSH:runtime_changed"]
+            self.assertGreaterEqual(len(push_traces), 2)
+
+            roles_seen = {tr["role"] for tr in push_traces}
+            self.assertEqual(roles_seen, {"server", "admin"})
+
+            for tr in push_traces:
+                self.assertTrue(
+                    tr["src_endpoint"].startswith("127.0.0.1:"),
+                    f"Loopback PUSH src_endpoint must use 127.0.0.1:port, got {tr['src_endpoint']}",
+                )
+                self.assertTrue(
+                    tr["dst_endpoint"].startswith("127.0.0.1:"),
+                    f"Loopback PUSH dst_endpoint must use 127.0.0.1:port, got {tr['dst_endpoint']}",
+                )
+                self.assertEqual(tr["payload_summary"], "Cập nhật Runtime: Listener=OFF · DB=OK")
+                self.assertNotIn("127.0.0.1:", tr["payload_summary"])
+                self.assertNotIn(tr["device"], tr["payload_summary"])
+
+            rc_traces = [tr for tr in traces if tr["action"] == "RUNTIME_CONTROL"]
+            self.assertGreaterEqual(len(rc_traces), 2)
+            for tr in rc_traces:
+                self.assertEqual(tr["role"], "server")
+                self.assertTrue(tr["src_endpoint"].startswith("127.0.0.1:"))
+                self.assertTrue(tr["dst_endpoint"].startswith("127.0.0.1:"))
+                self.assertNotIn("127.0.0.1:", tr["payload_summary"])
+                self.assertNotIn(tr["device"], tr["payload_summary"])
+
+            # Restore server_running=True and verify online_admins drops to 0 on admin disconnect
+            restore_res = server_ctrl.request("RUNTIME_CONTROL", {"server_running": True})
+            self.assertTrue(restore_res["ok"])
+            admin_app.close()
+
+            deadline = time.monotonic() + 2.0
+            final_online_admins = 1
+            while time.monotonic() < deadline:
+                after_disconnect = server_ctrl.request("GET_STATUS")
+                final_online_admins = after_disconnect["online_admins"]
+                if final_online_admins == 0:
+                    self.assertEqual(after_disconnect["connected_clients"], [])
+                    break
+                time.sleep(0.05)
+            self.assertEqual(final_online_admins, 0)
+        finally:
+            admin_app.close()
+            server_ctrl.close()
+
     @staticmethod
     def _wait_for_push_event(
         q: queue.Queue[dict[str, Any]],
@@ -582,6 +687,26 @@ class TestLiveTcpAndUdpServerIntegration(unittest.TestCase):
             if msg.get("event") == event_name and msg.get("action") == action_name:
                 return msg
         raise AssertionError(f"Did not receive PUSH event={event_name} action={action_name}")
+
+
+class TestDesktopDeviceLabelFormatting(unittest.TestCase):
+    """Verify desktop client/admin device label helper formats role suffixes accurately."""
+
+    def test_build_device_label_for_admin_and_client_roles(self) -> None:
+        client_app_path = PROJECT_ROOT / "desktop-exe" / "client_desktop_app.py"
+        spec = importlib.util.spec_from_file_location("client_desktop_app_qa", client_app_path)
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        self.assertEqual(module._build_device_label("Quang", role="admin"), "Quang (Admin)")
+        empty_admin_label = module._build_device_label("", role="admin")
+        self.assertTrue(
+            empty_admin_label.startswith("FEFO-Admin (") and empty_admin_label.endswith(")"),
+            f"Unexpected empty admin label: {empty_admin_label}",
+        )
+        self.assertEqual(module._build_device_label("Quang", role="client"), "Quang (PC Desktop)")
 
 
 if __name__ == "__main__":
