@@ -60,8 +60,13 @@ def _resolve_static_root() -> Path:
     return bundle_dir / "client"
 
 
-def _build_device_label(member_name: str = "") -> str:
+def _build_device_label(member_name: str = "", *, role: str = "client") -> str:
     clean_member = member_name.strip()
+    clean_role = (role or "client").strip().lower() or "client"
+    if clean_role == "admin":
+        if clean_member:
+            return f"{clean_member} (Admin)"
+        return f"FEFO-Admin ({socket.gethostname() or 'PC'})"
     if clean_member:
         return f"{clean_member} (PC Desktop)"
     pc_name = socket.gethostname() or "Windows PC"
@@ -412,11 +417,7 @@ class ClientTcpBridgeApi:
             else f"{default_prefix}-{uuid.uuid4().hex[:6]}"
         )
         member_label = str(active_endpoint.get("member_name", ""))
-        self._device_name = (
-            f"FEFO-Admin ({socket.gethostname() or 'PC'})"
-            if self._role == "admin" and not member_label.strip()
-            else _build_device_label(member_label)
-        )
+        self._device_name = _build_device_label(member_label, role=self._role)
 
         self._push_queue: queue.Queue[tuple[str, Any] | None] = queue.Queue()
         self._push_stop = threading.Event()
@@ -678,11 +679,7 @@ class ClientTcpBridgeApi:
         clean_host = _sanitize_host(host)
         resolved_port = _sanitize_port(port)
         clean_member = str(member_name or "").strip()
-        device_label = (
-            f"FEFO-Admin ({socket.gethostname() or 'PC'})"
-            if self._role == "admin" and not clean_member
-            else _build_device_label(clean_member)
-        )
+        device_label = _build_device_label(clean_member, role=self._role)
 
         new_client = TcpJsonClient(
             host=clean_host,
@@ -759,11 +756,7 @@ def _try_connect_endpoint(
 ) -> TcpJsonClient | None:
     clean_role = (role or "client").strip().lower() or "client"
     id_prefix = "dsk-adm" if clean_role == "admin" else "dsk-cli"
-    dev_label = (
-        f"FEFO-Admin ({socket.gethostname() or 'PC'})"
-        if clean_role == "admin" and not member_name.strip()
-        else _build_device_label(member_name)
-    )
+    dev_label = _build_device_label(member_name, role=clean_role)
     client = TcpJsonClient(
         host=host,
         port=port,

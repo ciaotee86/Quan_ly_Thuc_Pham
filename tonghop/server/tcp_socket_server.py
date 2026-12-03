@@ -115,6 +115,26 @@ def _infer_device_name(device_hint: str, ip_address: str, role: str) -> str:
     return f"Thiết bị LAN ({ip_address})"
 
 
+def _resolve_socket_local_ip(
+    sock: socket.socket | None,
+    peer_ip: str,
+    fallback_lan_ip: str,
+) -> str:
+    """Resolve the local IP bound to a socket, falling back cleanly for loopback."""
+    if sock is not None:
+        try:
+            sock_name = sock.getsockname()
+            if isinstance(sock_name, tuple) and sock_name:
+                local_ip = str(sock_name[0]).strip()
+                if local_ip and local_ip not in ("0.0.0.0", "::"):
+                    return local_ip
+        except OSError:
+            pass
+    if str(peer_ip or "").strip() in ("127.0.0.1", "::1"):
+        return "127.0.0.1"
+    return fallback_lan_ip
+
+
 class ClientSessionBroker:
     """Thread-safe registry of persistent FEFO TCP socket sessions and PUSH fan-out."""
 
@@ -308,14 +328,22 @@ class ClientSessionBroker:
 
         with self._lock:
             targets = [
-                (key, e["sock"], e["send_lock"], e["ip_address"], e["port"], e["device_name"])
+                (
+                    key,
+                    e["sock"],
+                    e["send_lock"],
+                    e["ip_address"],
+                    e["port"],
+                    e["device_name"],
+                    e.get("role", "client"),
+                )
                 for key, e in self._sessions.items()
                 if (target_role is None or e.get("role", "client") == target_role)
                 and (not clean_target_cid or e.get("client_id") == clean_target_cid)
             ]
 
         delivered = 0
-        for sock_key, sock, send_lock, peer_ip, peer_port, device_name in targets:
+        for sock_key, sock, send_lock, peer_ip, peer_port, device_name, session_role in targets:
             broken = False
             try:
                 with send_lock:
@@ -330,13 +358,14 @@ class ClientSessionBroker:
                 delivered += 1
                 if record_trace:
                     net_info = _get_network_info()
+                    local_ip = _resolve_socket_local_ip(sock, peer_ip, net_info["lan_ip"])
                     _record_packet_trace(
                         direction="SERVER->PUSH",
                         packet_type="PUSH",
                         seq=seq,
                         raw_header=raw_header,
                         raw_body=raw_body,
-                        src_endpoint=f"{net_info['lan_ip']}:{_ACTIVE_TCP_PORT}",
+                        src_endpoint=f"{local_ip}:{_ACTIVE_TCP_PORT}",
                         dst_endpoint=f"{peer_ip}:{peer_port}",
                         action=f"PUSH:{event_name}",
                         status_code=200,
@@ -344,8 +373,9 @@ class ClientSessionBroker:
                         latency_ms=0.0,
                         client_ip=peer_ip,
                         device=device_name,
-                        payload_summary=f"Server phát PUSH '{event_name}' tới {device_name} ({peer_ip}:{peer_port})",
+                        payload_summary=_summarize_push_trace(event_name, data),
                         raw_payload=push_payload,
+                        role=session_role,
                         emit_push=False,
                     )
             except OSError:
@@ -542,6 +572,37 @@ def _summarize_action_trace(
     return f"Xử lý {action} -> {status_code}"
 
 
+def _summarize_push_trace(event_name: str, data: dict[str, Any]) -> str:
+    payload = data if isinstance(data, dict) else {}
+    action = str(payload.get("action") or "").strip()
+    if event_name == "runtime_changed":
+        if action == "fault_triggered":
+            fault = payload.get("fault") or "FAULT"
+            target = payload.get("target_action") or ""
+            return f"Kích hoạt tiêm lỗi {fault}" + (f" ({target})" if target else "")
+        rc = payload.get("runtime_control") if isinstance(payload.get("runtime_control"), dict) else {}
+        listener = "ON" if rc.get("server_running", True) else "OFF"
+        db_state = "OK" if rc.get("db_healthy", True) else "ERR"
+        fault_mode = str(rc.get("force_next_error") or "NONE").strip().upper()
+        suffix = f" · Fault={fault_mode}" if fault_mode != "NONE" else ""
+        return f"Cập nhật Runtime: Listener={listener} · DB={db_state}{suffix}"
+    if event_name == "clients_changed":
+        if action == "client_disconnected":
+            return "Danh sách thiết bị cập nhật: ngắt kết nối"
+        if action == "client_updated":
+            return "Danh sách thiết bị cập nhật: đổi định danh"
+        return "Danh sách thiết bị cập nhật: kết nối mới"
+    if event_name == "inventory_updated":
+        return f"Đồng bộ thay đổi tồn kho FEFO ({action})" if action else "Đồng bộ thay đổi tồn kho FEFO"
+    if event_name == "admin_notice":
+        notice_txt = str(payload.get("title") or payload.get("message") or "").strip()
+        return f"Cảnh báo Admin: {notice_txt}" if notice_txt else "Cảnh báo Admin"
+    if event_name == "client_restriction_changed":
+        state = "Khóa quyền ghi (Chỉ đọc)" if payload.get("restricted", True) else "Mở khóa quyền ghi"
+        return f"Cập nhật khóa quyền ghi Client: {state}"
+    return f"Phát sự kiện {event_name}"
+
+
 def _preview_json(obj: Any, max_len: int = 360) -> str:
     try:
         raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":"), default=str)
@@ -574,12 +635,14 @@ def _record_packet_trace(
     device: str,
     payload_summary: str,
     raw_payload: Any,
+    role: str = "client",
     emit_push: bool = True,
 ) -> dict[str, Any]:
     global _TRACE_SEQ
     header_hex = format_header_hex(raw_header)
     byte_length = len(raw_header) + len(raw_body)
     ts = _local_timestamp()
+    clean_role = (role or "client").strip().lower() or "client"
 
     with _TRACE_LOCK:
         _TRACE_SEQ += 1
@@ -599,6 +662,7 @@ def _record_packet_trace(
             "latency_ms": max(0, int(round(latency_ms))),
             "client_ip": client_ip,
             "device": device,
+            "role": clean_role,
             "payload_summary": payload_summary,
             "raw_payload_preview": _preview_json(raw_payload),
         }
@@ -858,6 +922,7 @@ def _build_status_enrichment() -> dict[str, Any]:
         "wifi_ssid": net_info["wifi_ssid"],
         "server_time": _local_timestamp(),
         "sse_subscribers": len(clients),
+        "online_admins": SESSION_BROKER.get_online_admin_count(),
         "connected_clients": clients,
         "runtime_control": _get_runtime_state(),
         "recent_traces": _get_recent_traces(40),
@@ -1050,6 +1115,7 @@ def _handle_get_sync_state(services: Any, query: dict[str, Any], payload: dict[s
             "wifi_ssid": net_info["wifi_ssid"],
             "tcp_port": _ACTIVE_TCP_PORT,
             "udp_port": _ACTIVE_UDP_PORT,
+            "online_admins": SESSION_BROKER.get_online_admin_count(),
             "connected_clients": SESSION_BROKER.get_connected_clients(),
             "runtime_control": _get_runtime_state(),
         }
@@ -1550,7 +1616,8 @@ def _handle_tcp_client(client_sock: socket.socket, client_address: tuple[str, in
             started = time.perf_counter()
             SESSION_BROKER.touch(client_sock)
             net_info = _get_network_info()
-            dst_endpoint = f"{net_info['lan_ip']}:{_ACTIVE_TCP_PORT}"
+            local_ip = _resolve_socket_local_ip(client_sock, peer_ip, net_info["lan_ip"])
+            dst_endpoint = f"{local_ip}:{_ACTIVE_TCP_PORT}"
 
             if pkt_type == PacketType.PING:
                 session = SESSION_BROKER.get_session(client_sock) or session
@@ -1568,8 +1635,9 @@ def _handle_tcp_client(client_sock: socket.socket, client_address: tuple[str, in
                     latency_ms=0.0,
                     client_ip=peer_ip,
                     device=session["device_name"],
-                    payload_summary=f"Nhận PING giữ kết nối từ {session['device_name']} ({src_endpoint})",
+                    payload_summary="Giữ kết nối TCP (Heartbeat PING)",
                     raw_payload=req_obj,
+                    role=session.get("role", "client"),
                 )
                 pong_payload = {"ok": True, "pong": True, "server_time": _local_timestamp()}
                 res_hdr, res_body = SESSION_BROKER.send_frame(
@@ -1590,8 +1658,9 @@ def _handle_tcp_client(client_sock: socket.socket, client_address: tuple[str, in
                     latency_ms=elapsed_ms,
                     client_ip=peer_ip,
                     device=session["device_name"],
-                    payload_summary=f"Phản hồi PONG tới {session['device_name']} ({src_endpoint})",
+                    payload_summary="Phản hồi giữ kết nối (PONG)",
                     raw_payload=pong_payload,
+                    role=session.get("role", "client"),
                 )
                 continue
 
@@ -1666,6 +1735,7 @@ def _handle_tcp_client(client_sock: socket.socket, client_address: tuple[str, in
                                 "device_name": session["device_name"],
                                 "ip_address": peer_ip,
                                 "port": peer_port,
+                                "online_admins": SESSION_BROKER.get_online_admin_count(),
                                 "connected_clients": SESSION_BROKER.get_connected_clients(),
                                 "timestamp": _utc_timestamp(),
                             },
@@ -1767,8 +1837,9 @@ def _handle_tcp_client(client_sock: socket.socket, client_address: tuple[str, in
                     latency_ms=0.0,
                     client_ip=peer_ip,
                     device=session["device_name"],
-                    payload_summary=f"Nhận {canonical_action} từ {session['device_name']} ({src_endpoint})",
+                    payload_summary=f"Yêu cầu xử lý {canonical_action}",
                     raw_payload=req_obj,
+                    role=session.get("role", "client"),
                 )
                 summary = _summarize_action_trace(canonical_action, payload, status_code, raw_result)
                 _record_packet_trace(
@@ -1787,6 +1858,7 @@ def _handle_tcp_client(client_sock: socket.socket, client_address: tuple[str, in
                     device=session["device_name"],
                     payload_summary=summary,
                     raw_payload=wire_response,
+                    role=session.get("role", "client"),
                 )
 
     except (ConnectionError, OSError, PacketProtocolError) as exc:
@@ -1809,7 +1881,19 @@ def _handle_tcp_client(client_sock: socket.socket, client_address: tuple[str, in
                     "client_id": removed["client_id"],
                     "device_name": removed["device_name"],
                     "ip_address": removed["ip_address"],
+                    "online_admins": SESSION_BROKER.get_online_admin_count(),
                     "connected_clients": SESSION_BROKER.get_connected_clients(),
+                    "timestamp": _utc_timestamp(),
+                },
+            )
+        elif removed is not None and removed.get("role") == "admin":
+            SESSION_BROKER.broadcast_push(
+                "admin_state_changed",
+                {
+                    "action": "admin_disconnected",
+                    "client_id": removed["client_id"],
+                    "device_name": removed["device_name"],
+                    "online_admins": SESSION_BROKER.get_online_admin_count(),
                     "timestamp": _utc_timestamp(),
                 },
             )
